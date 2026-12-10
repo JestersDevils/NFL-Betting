@@ -1,0 +1,179 @@
+"""SQLite storage. One connection per call so the scheduler thread and web threads never share one."""
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from .config import Config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS games (
+    id TEXT PRIMARY KEY,            -- ESPN event id
+    season INTEGER, season_type INTEGER, week INTEGER,
+    kickoff TEXT,                   -- ISO UTC
+    home TEXT, away TEXT,           -- canonical (ESPN) abbreviations
+    venue TEXT, indoor INTEGER, neutral INTEGER,
+    status TEXT,                    -- pre / in / post
+    status_detail TEXT,
+    home_score INTEGER, away_score INTEGER,
+    odds_api_id TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_games_week ON games(season, season_type, week);
+
+-- every price from every sportsbook on every pull
+CREATE TABLE IF NOT EXISTS odds_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, fetched_at TEXT, book TEXT, market TEXT,  -- h2h / spreads / totals
+    outcome TEXT,                   -- home / away / over / under
+    price INTEGER, point REAL
+);
+CREATE INDEX IF NOT EXISTS ix_odds_game ON odds_snapshots(game_id, fetched_at);
+
+-- market consensus per pull (drives the line-movement charts)
+CREATE TABLE IF NOT EXISTS consensus (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, fetched_at TEXT, source TEXT,  -- odds_api / espn
+    home_spread REAL, total REAL, home_prob REAL,
+    home_ml INTEGER, away_ml INTEGER, books INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_cons_game ON consensus(game_id, fetched_at);
+
+CREATE TABLE IF NOT EXISTS espn_info (
+    game_id TEXT PRIMARY KEY, fetched_at TEXT,
+    fpi_home_prob REAL,
+    open_home_spread REAL, open_total REAL,
+    espn_home_spread REAL, espn_total REAL,
+    home_record TEXT, away_record TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kalshi (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, fetched_at TEXT,
+    home_prob REAL, away_prob REAL, volume INTEGER, tickers TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_kalshi_game ON kalshi(game_id, fetched_at);
+
+CREATE TABLE IF NOT EXISTS injuries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, team TEXT, player TEXT, position TEXT, status TEXT, detail TEXT, fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_inj_game ON injuries(game_id);
+
+CREATE TABLE IF NOT EXISTS weather (
+    game_id TEXT PRIMARY KEY, fetched_at TEXT, source TEXT,
+    temp_f REAL, wind_mph REAL, gust_mph REAL, precip_prob REAL, precip_in REAL, description TEXT
+);
+
+CREATE TABLE IF NOT EXISTS expert_picks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, source TEXT, expert TEXT,
+    pick_team TEXT, pick_type TEXT,  -- su / ats
+    line REAL, url TEXT, snippet TEXT, manual INTEGER DEFAULT 0, fetched_at TEXT,
+    UNIQUE(game_id, source, expert, pick_type)
+);
+
+CREATE TABLE IF NOT EXISTS predictions (
+    game_id TEXT PRIMARY KEY,
+    created_at TEXT, updated_at TEXT, locked INTEGER DEFAULT 0, backfill INTEGER DEFAULT 0,
+    home_prob REAL, pick_team TEXT, confidence TEXT,
+    median_margin REAL, band_lo REAL, band_hi REAL,
+    fair_home_spread REAL, market_home_spread REAL,
+    ats_pick TEXT, ats_point REAL, ats_price INTEGER, ats_book TEXT, ats_ev REAL,
+    market_total REAL, fair_total REAL,
+    total_pick TEXT, total_point REAL, total_price INTEGER, total_book TEXT, total_ev REAL,
+    ml_pick TEXT, ml_price INTEGER, ml_book TEXT, ml_ev REAL,
+    factors TEXT, detail TEXT,
+    su_result TEXT, ats_result TEXT, total_result TEXT, ml_units REAL, ats_units REAL, total_units REAL
+);
+
+CREATE TABLE IF NOT EXISTS prediction_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT, ts TEXT, home_prob REAL, fair_home_spread REAL
+);
+CREATE INDEX IF NOT EXISTS ix_ph_game ON prediction_history(game_id, ts);
+
+CREATE TABLE IF NOT EXISTS source_status (
+    source TEXT PRIMARY KEY, last_run TEXT, ok INTEGER, message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- v2 trading -------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS trade_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT, mode TEXT, source TEXT,          -- source: auto / manual
+    game_id TEXT, ticker TEXT, kind TEXT, description TEXT, side TEXT,  -- side: YES / NO
+    count INTEGER, price REAL, model_p REAL, ev REAL,
+    status TEXT,                              -- filled / partial / unfilled / rejected / unknown
+    order_id TEXT, client_order_id TEXT, fill_count REAL, avg_price REAL, fees REAL, error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_to_ts ON trade_orders(ts);
+
+CREATE TABLE IF NOT EXISTS paper_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT, side TEXT, game_id TEXT, kind TEXT, team TEXT, strike REAL, description TEXT,
+    count INTEGER, cost REAL, fees REAL, opened_at TEXT,
+    settled INTEGER DEFAULT 0, payout REAL, settled_at TEXT,
+    UNIQUE(ticker, side, settled)
+);
+
+CREATE TABLE IF NOT EXISTS equity_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, mode TEXT, cash REAL, exposure REAL, equity REAL
+);
+CREATE INDEX IF NOT EXISTS ix_eq ON equity_snapshots(mode, ts);
+"""
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+@contextmanager
+def connect():
+    conn = sqlite3.connect(Config.DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db():
+    with connect() as c:
+        c.executescript(SCHEMA)
+
+
+def query(sql, params=()):
+    with connect() as c:
+        return [dict(r) for r in c.execute(sql, params).fetchall()]
+
+
+def query_one(sql, params=()):
+    rows = query(sql, params)
+    return rows[0] if rows else None
+
+
+def execute(sql, params=()):
+    with connect() as c:
+        c.execute(sql, params)
+
+
+def set_meta(key, value):
+    execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, json.dumps(value)))
+
+
+def get_meta(key, default=None):
+    row = query_one("SELECT value FROM meta WHERE key=?", (key,))
+    return json.loads(row["value"]) if row else default
+
+
+def set_status(source, ok, message=""):
+    execute(
+        "INSERT INTO source_status(source, last_run, ok, message) VALUES(?,?,?,?) "
+        "ON CONFLICT(source) DO UPDATE SET last_run=excluded.last_run, ok=excluded.ok, message=excluded.message",
+        (source, utcnow(), 1 if ok else 0, str(message)[:500]),
+    )

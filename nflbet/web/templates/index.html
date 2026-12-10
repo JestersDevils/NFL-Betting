@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% macro bet_cell(p, key, home) -%}
+  {% if p and p[key ~ '_ev'] is not none %}
+    {% set pick = p[key ~ '_pick'] %}
+    <span class="ev-pos">{{ pick|upper if key == 'total' else pick }}
+      {% if key == 'ats' %}{{ p.ats_point|spread }}{% elif key == 'total' %}{{ p.total_point|num(1) }}{% endif %}</span>
+    <span class="muted small">{{ p[key ~ '_price']|odds }}</span><br>
+    <span class="small muted">EV {{ p[key ~ '_ev']|signed(3) }}/u · {{ p[key ~ '_book'] }}</span>
+  {% elif p %}<span class="muted small">No bet</span>{% else %}<span class="muted">–</span>{% endif %}
+{%- endmacro %}
+{% macro movement(open, now) -%}
+  {% if open is not none and now is not none and open != now %}
+    <span class="muted small">{{ open|spread }} →</span> <b class="{{ 'move-up' if now > open else 'move-down' }}">{{ now|spread }}</b>
+  {% elif now is not none %}<b>{{ now|spread }}</b>{% else %}<span class="muted">–</span>{% endif %}
+{%- endmacro %}
+{% block content %}
+<div class="toolbar">
+  <div>
+    <h1>{{ week_label(stype, week) if week else "No games loaded yet" }} {% if season %}<span class="muted">· {{ season }}</span>{% endif %}</h1>
+    <div class="sub">Lines in home-team terms. Model = blend of sportsbooks, Kalshi, ESPN FPI, Elo (+ injuries, rest), expert picks, line movement and weather, priced with Dmochowski (2023) expected-profit rule.</div>
+  </div>
+  <form class="inline" method="get" style="margin-left:auto">
+    <select name="wk" onchange="const [s,t,w]=this.value.split('-'); location='?season='+s+'&type='+t+'&week='+w;">
+      {% for w in weeks %}
+        <option value="{{ w.season }}-{{ w.season_type }}-{{ w.week }}" {{ 'selected' if w.season==season and w.season_type==stype and w.week==week }}>
+          {{ w.season }} · {{ week_label(w.season_type, w.week) }}</option>
+      {% endfor %}
+    </select>
+  </form>
+</div>
+
+{% if not cards %}
+  <div class="card">No games yet. Click <b>Refresh</b> (top right) to pull this week's schedule and lines. The first run takes ~1 minute.</div>
+{% endif %}
+
+{% if bets %}
+<div class="card">
+  <h2>Positive-expected-value bets <span class="muted small">(sorted by expected profit per 1-unit stake)</span></h2>
+  <div class="scroll"><table>
+    <tr><th>Game</th><th>Kickoff</th><th>Type</th><th>Bet</th><th class="num">Price</th><th>Book</th><th class="num">EV / unit</th><th>Model win %</th></tr>
+    {% for b in bets %}{% set c = b.card %}
+    <tr>
+      <td><a href="{{ url_for('main.game', gid=c.id) }}">{{ c.away }} @ {{ c.home }}</a></td>
+      <td class="muted">{{ c.kickoff|et }}</td>
+      <td>{{ b.type }}</td>
+      <td><b>{{ b.pick|upper if b.type == 'Total' else b.pick }}
+        {% if b.type == 'Spread' %}{{ b.point|spread }}{% elif b.type == 'Total' %}{{ b.point|num(1) }}{% else %}ML{% endif %}</b></td>
+      <td class="num">{{ b.price|odds }}</td>
+      <td>{{ b.book }}</td>
+      <td class="num ev-pos">{{ b.ev|signed(3) }}</td>
+      <td>{{ c.pred.pick_team }} {{ (c.pred.home_prob if c.pred.pick_team == c.home else 1 - c.pred.home_prob)|pct }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
+{% if cards %}
+<div class="card scroll">
+  <table>
+    <tr>
+      <th>Kickoff</th><th>Matchup (away @ home)</th><th>Home spread<br><span class="small">open → now</span></th>
+      <th>Total<br><span class="small">open → now</span></th><th class="num">Books<br>home %</th><th class="num">Kalshi<br>home %</th>
+      <th class="num">ESPN FPI<br>home %</th><th>Model pick</th><th>Fair line</th><th>Spread bet</th><th>Total bet</th><th>ML bet</th>
+      <th>Weather</th><th>Key injuries</th><th>Result</th>
+    </tr>
+    {% for c in cards %}{% set p = c.pred %}
+    <tr>
+      <td class="muted small">{{ c.kickoff|et }}{% if c.status != 'pre' %}<br>{{ c.status_detail or '' }}{% endif %}</td>
+      <td class="matchup"><a href="{{ url_for('main.game', gid=c.id) }}">{{ c.away }} @ {{ c.home }}</a><br>
+        <span class="rec">{{ c.info.away_record or '' }} · {{ c.info.home_record or '' }}{% if c.n_experts %} · {{ c.n_experts }} expert picks{% endif %}</span></td>
+      <td>{{ movement(c.open_spread, c.cons.home_spread) }}{% if c.cons.books and c.cons.source == 'odds_api' %}<br><span class="muted small">{{ c.cons.books }} books</span>{% endif %}</td>
+      <td>{% if c.open_total is not none and c.cons.total is not none and c.open_total != c.cons.total %}<span class="muted small">{{ c.open_total }} →</span> <b class="{{ 'move-up' if c.cons.total > c.open_total else 'move-down' }}">{{ c.cons.total }}</b>{% else %}<b>{{ c.cons.total if c.cons.total is not none else '–' }}</b>{% endif %}</td>
+      <td class="num">{{ c.cons.home_prob|pct }}</td>
+      <td class="num">{{ c.kalshi.home_prob|pct }}</td>
+      <td class="num">{{ c.info.fpi_home_prob|pct }}</td>
+      <td>{% if p %}<b>{{ p.pick_team }}</b> {{ (p.home_prob if p.pick_team == c.home else 1 - p.home_prob)|pct }}
+          <span class="badge {{ p.confidence }}">{{ p.confidence }}</span>{% else %}–{% endif %}</td>
+      <td>{% if p %}{{ c.home }} {{ p.fair_home_spread|signed(1) }}{% else %}–{% endif %}</td>
+      <td>{{ bet_cell(p, 'ats', c.home) }}</td>
+      <td>{{ bet_cell(p, 'total', c.home) }}</td>
+      <td>{{ bet_cell(p, 'ml', c.home) }}</td>
+      <td class="small">{% if c.indoor %}<span class="muted">Indoors</span>{% elif c.weather %}{{ c.weather.temp_f|num(0) }}°F{% if c.weather.wind_mph is not none %}, {{ c.weather.wind_mph|num(0) }} mph{% endif %}<br><span class="muted">{{ c.weather.description or '' }}{% if c.weather.precip_prob %} · {{ c.weather.precip_prob|num(0) }}% precip{% endif %}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td class="small">{% for i in c.qb_out %}<span class="badge bad">QB {{ i.team }}: {{ i.player }} ({{ i.status }})</span><br>{% endfor %}
+        {% if c.inj_out %}<span class="muted">{{ c.inj_out|length }} out/doubtful</span>{% endif %}</td>
+      <td>{% if c.status == 'post' %}<b>{{ c.away_score }}-{{ c.home_score }}</b>
+          {% if p and p.su_result %}<br><span class="badge {{ p.su_result }}">SU {{ p.su_result }}</span>
+            {% if p.ats_result %}<span class="badge {{ p.ats_result }}">ATS {{ p.ats_result }}</span>{% endif %}
+            {% if p.total_result %}<span class="badge {{ p.total_result }}">O/U {{ p.total_result }}</span>{% endif %}{% endif %}
+        {% elif c.status == 'in' %}<span class="badge warn">Live {{ c.away_score }}-{{ c.home_score }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}

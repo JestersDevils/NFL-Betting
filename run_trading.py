@@ -1,0 +1,43 @@
+"""Version 2: the analysis site + Kalshi trading screen at /trading.
+
+    python run_trading.py      -> http://127.0.0.1:5001/trading
+
+Starts in PAPER mode with auto-trading OFF. See README "Version 2" before enabling demo or live.
+"""
+import os
+import threading
+
+from nflbet import create_app, db
+from nflbet.config import Config
+from nflbet.services import refresh
+from nflbet.trading.engine import ENGINE
+
+app = create_app(trading=True)
+PORT = int(os.getenv("TRADING_PORT", Config.PORT + 1))
+
+
+def start_scheduler():
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    sched = BackgroundScheduler(daemon=True)
+    sched.add_job(refresh.refresh_all, "interval", minutes=Config.REFRESH_INTERVAL_MINUTES,
+                  id="refresh", max_instances=1, coalesce=True)
+    sched.add_job(ENGINE.cycle, "interval", seconds=Config.TRADING_INTERVAL_SECONDS,
+                  id="trading", max_instances=1, coalesce=True)
+    sched.start()
+    return sched
+
+
+if __name__ == "__main__":
+    s = ENGINE.settings()
+    print(f"Trading mode: {s['mode'].upper()} · auto-trading {'ON' if s['auto'] else 'OFF'}")
+
+    def warmup():
+        if not db.get_meta("last_refresh"):
+            refresh.refresh_all()
+        ENGINE.cycle()
+
+    threading.Thread(target=warmup, daemon=True).start()
+    start_scheduler()
+    print(f"NFL Lines Lab v2 (trading) at http://{Config.HOST}:{PORT}/trading")
+    app.run(host=Config.HOST, port=PORT, debug=False, use_reloader=False)

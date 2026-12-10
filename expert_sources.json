@@ -1,0 +1,31 @@
+{
+  "article_index_pages": {
+    "CBS Sports": [
+      "https://www.cbssports.com/nfl/",
+      "https://www.cbssports.com/nfl/picks/"
+    ],
+    "NBC Sports": [
+      "https://www.nbcsports.com/nfl",
+      "https://www.nbcsports.com/betting/nfl"
+    ],
+    "FOX Sports": [
+      "https://www.foxsports.com/nfl",
+      "https://www.foxsports.com/stories/nfl"
+    ],
+    "ESPN": [
+      "https://www.espn.com/nfl/",
+      "https://www.espn.com/espn/betting/"
+    ],
+    "Yahoo Sports": [
+      "https://sports.yahoo.com/nfl/"
+    ],
+    "USA Today": [
+      "https://www.usatoday.com/sports/nfl/"
+    ],
+    "Sports Illustrated": [
+      "https://www.si.com/nfl"
+    ]
+  },
+  "extra_article_urls": [],
+  "max_articles_per_source": 6
+}

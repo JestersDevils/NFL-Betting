@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Sources & settings · NFL Lines Lab{% endblock %}
+{% block content %}
+<h1>Sources & settings</h1>
+<div class="sub">Each source is fetched independently; if one fails, the others still update and the model re-weights over what's available.</div>
+
+<div class="grid cols-2">
+  <div class="card">
+    <h2>The Odds API key</h2>
+    {% if key_tail %}<p>Key saved (…{{ key_tail }}).{% if usage.remaining %} Credits remaining: <b>{{ usage.remaining }}</b> · used {{ usage.used }} · last call cost {{ usage.last_cost }}.{% endif %}</p>
+    {% else %}<p class="muted">No key yet. Get one at <a href="https://the-odds-api.com" target="_blank" rel="noopener">the-odds-api.com</a>. It's saved to the local <code>.env</code> file only.</p>{% endif %}
+    <form class="inline" method="post" action="{{ url_for('main.set_key') }}">
+      <input name="key" type="password" placeholder="Paste Odds API key" style="width:300px" autocomplete="off">
+      <button type="submit">Save key</button>
+    </form>
+    <p class="small muted">Regions: <code>{{ cfg.ODDS_API_REGIONS }}</code> · odds pulled every {{ cfg.ODDS_API_INTERVAL_MINUTES }} min (3 credits per pull per region). Other sources refresh every {{ cfg.REFRESH_INTERVAL_MINUTES }} min; expert articles every {{ cfg.EXPERTS_INTERVAL_MINUTES }} min. Change these in <code>.env</code>.</p>
+  </div>
+  <div class="card">
+    <h2>Refresh now</h2>
+    <form method="post" action="{{ url_for('main.do_refresh') }}" class="inline" style="flex-direction:column; align-items:flex-start">
+      <label><input type="checkbox" name="odds" value="1"> Force an Odds API pull (uses credits)</label>
+      <label><input type="checkbox" name="experts" value="1"> Re-scrape expert picks</label>
+      <button type="submit">Run refresh</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Source status</h2>
+  <table>
+    <tr><th>Source</th><th>Status</th><th>Last run</th><th>Message</th></tr>
+    {% for s in status %}<tr><td>{{ s.source }}</td><td><span class="badge {{ 'good' if s.ok else 'bad' }}">{{ 'OK' if s.ok else 'Error' }}</span></td>
+      <td class="muted">{{ s.last_run|et('%b %d %I:%M %p ET') }}</td><td class="wrap small">{{ s.message }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">Nothing has run yet: click Refresh.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>What each source contributes</h2>
+  <table>
+    <tr><th>Source</th><th>Used for</th></tr>
+    <tr><td>The Odds API</td><td class="wrap">Every US sportsbook's spread, total and moneyline (DraftKings, FanDuel, BetMGM, Caesars, …). The consensus line is the median across books, and line history comes from repeated snapshots. Every individual offer is checked for positive expected profit.</td></tr>
+    <tr><td>ESPN</td><td class="wrap">Schedule, scores, DraftKings opening and current lines, the FPI Matchup Predictor, injury reports, and forecasts.</td></tr>
+    <tr><td>Kalshi</td><td class="wrap">Game-winner contract prices (KXNFLGAME series), used as an exchange-implied win probability.</td></tr>
+    <tr><td>CBS Sports</td><td class="wrap">Expert straight-up and against-the-spread picks tables, plus weekly picks articles.</td></tr>
+    <tr><td>NBC Sports, FOX Sports, ESPN, Yahoo, USA Today, SI</td><td class="wrap">Weekly "picks / predictions" articles, crawled from the index pages in <code>expert_sources.json</code> (edit it to add or remove sites or pin specific article URLs). Parsing is best-effort; add picks manually on a game page if a site isn't parsed.</td></tr>
+    <tr><td>nflverse</td><td class="wrap">Every NFL result and closing line since 1999. Feeds the paper's line-conditional outcome distributions (2002+), Elo ratings, rest days, current starting QBs, and backfilled prior weeks.</td></tr>
+    <tr><td>Open-Meteo</td><td class="wrap">Hourly stadium forecast for the game window: wind, precipitation and temperature, which adjust the expected total.</td></tr>
+    <tr><td>Dmochowski (2023), PLoS ONE</td><td class="wrap"><a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC10306238/" target="_blank" rel="noopener">Reference for all calculations</a>: margin distributions conditioned on the line (KDE, bandwidth 2, strata of 100+ games), expected profit from Eq. 3 and Eq. 4, and the no-bet band from Theorem 2.</td></tr>
+  </table>
+</div>
+
+{% if articles %}
+<div class="card">
+  <h2>Expert articles found last run</h2>
+  <table><tr><th>Source</th><th>Article</th><th class="num">Picks parsed</th></tr>
+    {% for a in articles %}<tr><td>{{ a.source }}</td><td class="wrap small"><a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.url }}</a></td><td class="num">{{ a.picks }}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}

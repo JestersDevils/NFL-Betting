@@ -1,0 +1,282 @@
+import json
+import threading
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
+
+from .. import db
+from ..config import Config
+from ..model.distribution import payout
+from ..services import refresh
+from ..teams import TEAMS, name
+
+bp = Blueprint("main", __name__)
+ET = ZoneInfo("America/New_York")
+POST_WEEKS = {1: "Wild Card", 2: "Divisional", 3: "Conference Champ.", 4: "Pro Bowl", 5: "Super Bowl"}
+
+
+# ------------------------------------------------------------------ filters
+def register_filters(app):
+    app.secret_key = "nflbet-local"
+
+    def missing(x):
+        return not isinstance(x, (int, float))
+
+    @app.template_filter("spread")
+    def f_spread(x):
+        if missing(x):
+            return "–"
+        return "PK" if x == 0 else f"{x:+g}"
+
+    @app.template_filter("odds")
+    def f_odds(x):
+        if missing(x):
+            return "–"
+        return f"{int(x):+d}"
+
+    @app.template_filter("pct")
+    def f_pct(x, digits=0):
+        return "–" if missing(x) else f"{x * 100:.{digits}f}%"
+
+    @app.template_filter("num")
+    def f_num(x, digits=1):
+        return "–" if missing(x) else f"{x:.{digits}f}"
+
+    @app.template_filter("signed")
+    def f_signed(x, digits=1):
+        return "–" if missing(x) else f"{x:+.{digits}f}"
+
+    @app.template_filter("et")
+    def f_et(iso, fmt="%a %b %-d, %-I:%M %p ET"):
+        if not iso:
+            return ""
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(ET)
+        return dt.strftime(fmt.replace("%-", "%#") if _windows() else fmt)
+
+    @app.template_filter("teamname")
+    def f_teamname(abbr):
+        return name(abbr)
+
+    @app.context_processor
+    def inject():
+        return {"current_week": db.get_meta("current_week") or {}, "week_label": week_label,
+                "last_refresh": db.get_meta("last_refresh"), "refresh_running": db.get_meta("refresh_running"),
+                "has_key": bool(Config.ODDS_API_KEY)}
+
+
+def _windows():
+    import os
+    return os.name == "nt"
+
+
+def week_label(season_type, week):
+    if season_type == 3:
+        return POST_WEEKS.get(week, f"Postseason {week}")
+    if season_type == 1:
+        return f"Preseason {week}"
+    return f"Week {week}"
+
+
+# ------------------------------------------------------------------ helpers
+def latest(table, gid, source=None):
+    if source:
+        return db.query_one(f"SELECT * FROM {table} WHERE game_id=? AND source=? ORDER BY fetched_at DESC LIMIT 1",
+                            (gid, source))
+    return db.query_one(f"SELECT * FROM {table} WHERE game_id=? ORDER BY fetched_at DESC LIMIT 1", (gid,))
+
+
+def game_card(g):
+    gid = g["id"]
+    cons = latest("consensus", gid, "odds_api") or latest("consensus", gid) or {}
+    info = db.query_one("SELECT * FROM espn_info WHERE game_id=?", (gid,)) or {}
+    first = db.query_one("SELECT * FROM consensus WHERE game_id=? ORDER BY fetched_at LIMIT 1", (gid,)) or {}
+    pred = db.query_one("SELECT * FROM predictions WHERE game_id=?", (gid,))
+    k = latest("kalshi", gid) or {}
+    w = db.query_one("SELECT * FROM weather WHERE game_id=?", (gid,))
+    inj_out = db.query("SELECT team, player, position, status FROM injuries WHERE game_id=? AND "
+                       "(lower(status) LIKE '%out%' OR lower(status) LIKE '%doubtful%' OR lower(status) LIKE "
+                       "'%reserve%')", (gid,))
+    n_exp = db.query_one("SELECT COUNT(*) AS n FROM expert_picks WHERE game_id=?", (gid,))["n"]
+    open_spread = info.get("open_home_spread") if info.get("open_home_spread") is not None else first.get("home_spread")
+    open_total = info.get("open_total") if info.get("open_total") is not None else first.get("total")
+    return {**g, "cons": cons, "info": info, "pred": pred, "kalshi": k, "weather": w, "inj_out": inj_out,
+            "n_experts": n_exp, "open_spread": open_spread, "open_total": open_total,
+            "qb_out": [i for i in inj_out if (i["position"] or "") == "QB"]}
+
+
+def available_weeks():
+    return db.query("SELECT DISTINCT season, season_type, week FROM games WHERE week IS NOT NULL "
+                    "ORDER BY season DESC, season_type DESC, week DESC")
+
+
+# ------------------------------------------------------------------ pages
+@bp.route("/")
+def index():
+    cw = db.get_meta("current_week") or {}
+    season = request.args.get("season", type=int) or cw.get("season")
+    stype = request.args.get("type", type=int) or cw.get("season_type")
+    week = request.args.get("week", type=int) or cw.get("week")
+    games = db.query("SELECT * FROM games WHERE season=? AND season_type=? AND week=? ORDER BY kickoff, id",
+                     (season, stype, week)) if season else []
+    cards = [game_card(g) for g in games]
+    bets = []
+    for c in cards:
+        p = c["pred"]
+        if not p or c["status"] != "pre":
+            continue
+        for key, label in (("ats", "Spread"), ("total", "Total"), ("ml", "Moneyline")):
+            ev = p.get(f"{key}_ev")
+            if ev is not None:
+                bets.append({"card": c, "type": label, "pick": p[f"{key}_pick"], "ev": ev,
+                             "point": p.get(f"{key}_point"), "price": p[f"{key}_price"], "book": p[f"{key}_book"]})
+    bets.sort(key=lambda b: -b["ev"])
+    return render_template("index.html", cards=cards, bets=bets, season=season, stype=stype, week=week,
+                           weeks=available_weeks())
+
+
+@bp.route("/game/<gid>")
+def game(gid):
+    g = db.query_one("SELECT * FROM games WHERE id=?", (gid,))
+    if not g:
+        abort(404)
+    card = game_card(g)
+    pred = card["pred"]
+    factors = json.loads(pred["factors"]) if pred and pred["factors"] else []
+    detail = json.loads(pred["detail"]) if pred and pred.get("detail") else {}
+    offers = detail.get("offers") or []
+    books = {}
+    for o in offers:
+        books.setdefault(o["book"], {})[(o["market"], o["side"])] = o
+    best_ev = {}
+    for o in offers:
+        k = (o["market"], o["side"])
+        if k not in best_ev or o["ev"] > best_ev[k]:
+            best_ev[k] = o["ev"]
+    return render_template(
+        "game.html", g=card, pred=pred, factors=factors, detail=detail, books=books, best_ev=best_ev,
+        injuries=db.query("SELECT * FROM injuries WHERE game_id=? ORDER BY team, status, position", (gid,)),
+        experts=db.query("SELECT * FROM expert_picks WHERE game_id=? ORDER BY source, expert", (gid,)),
+        teams=TEAMS)
+
+
+@bp.route("/api/game/<gid>/series")
+def game_series(gid):
+    cons = db.query("SELECT fetched_at, source, home_spread, total, home_prob FROM consensus WHERE game_id=? "
+                    "ORDER BY fetched_at", (gid,))
+    k = db.query("SELECT fetched_at, home_prob FROM kalshi WHERE game_id=? ORDER BY fetched_at", (gid,))
+    ph = db.query("SELECT ts, home_prob, fair_home_spread FROM prediction_history WHERE game_id=? ORDER BY ts", (gid,))
+    info = db.query_one("SELECT open_home_spread, open_total FROM espn_info WHERE game_id=?", (gid,)) or {}
+
+    def pts(rows, x, y):
+        return [{"x": r[x], "y": r[y]} for r in rows if r[y] is not None]
+
+    oa = [r for r in cons if r["source"] == "odds_api"]
+    es = [r for r in cons if r["source"] == "espn"]
+    return jsonify({
+        "spread": {"Sportsbook consensus": pts(oa, "fetched_at", "home_spread"),
+                   "DraftKings (ESPN)": pts(es, "fetched_at", "home_spread"),
+                   "Model fair line": pts(ph, "ts", "fair_home_spread")},
+        "prob": {"Sportsbooks (de-vigged)": pts(oa or es, "fetched_at", "home_prob"),
+                 "Kalshi": pts(k, "fetched_at", "home_prob"),
+                 "Model": pts(ph, "ts", "home_prob")},
+        "total": {"Market total": pts(oa or es, "fetched_at", "total")},
+        "open": info,
+    })
+
+
+@bp.route("/history")
+def history():
+    include_backfill = request.args.get("backfill", "1") == "1"
+    rows = db.query(f"""
+        SELECT p.*, g.season, g.season_type, g.week, g.kickoff, g.home, g.away, g.home_score, g.away_score
+        FROM predictions p JOIN games g ON g.id=p.game_id
+        WHERE g.status='post' AND p.su_result IS NOT NULL {'' if include_backfill else 'AND p.backfill=0'}
+        ORDER BY g.season DESC, g.season_type DESC, g.week DESC, g.kickoff""")
+    weeks, order = {}, []
+    for r in rows:
+        key = (r["season"], r["season_type"], r["week"])
+        if key not in weeks:
+            weeks[key] = {"season": key[0], "season_type": key[1], "week": key[2], "games": [], "backfill": True}
+            order.append(key)
+        weeks[key]["games"].append(r)
+        if not r["backfill"]:
+            weeks[key]["backfill"] = False
+
+    def summarize(games):
+        s = {"su": [0, 0, 0], "ats": [0, 0, 0], "tot": [0, 0, 0], "ats_u": 0.0, "tot_u": 0.0, "ml_u": 0.0,
+             "ml_n": 0, "n": len(games)}
+        for r in games:
+            for key, res in (("su", r["su_result"]), ("ats", r["ats_result"]), ("tot", r["total_result"])):
+                if res:
+                    s[key]["WLP".index(res)] += 1
+            s["ats_u"] += r["ats_units"] or 0
+            s["tot_u"] += r["total_units"] or 0
+            if r["ml_units"] is not None:
+                s["ml_u"] += r["ml_units"]
+                s["ml_n"] += 1
+        bets = sum(s["ats"]) + sum(s["tot"]) + s["ml_n"]
+        s["bets"] = bets
+        s["units"] = s["ats_u"] + s["tot_u"] + s["ml_u"]
+        s["roi"] = s["units"] / bets if bets else None
+        return s
+
+    week_list = [{**weeks[k], "summary": summarize(weeks[k]["games"])} for k in order]
+    return render_template("history.html", weeks=week_list, total=summarize(rows), include_backfill=include_backfill)
+
+
+@bp.route("/sources")
+def sources():
+    usage = db.get_meta("odds_api_usage") or {}
+    return render_template("sources.html", status=db.query("SELECT * FROM source_status ORDER BY source"),
+                           usage=usage, articles=db.get_meta("expert_articles") or [], cfg=Config,
+                           key_tail=Config.ODDS_API_KEY[-4:] if Config.ODDS_API_KEY else None)
+
+
+# ------------------------------------------------------------------ actions
+@bp.post("/refresh")
+def do_refresh():
+    force_odds = request.form.get("odds") == "1"
+    force_exp = request.form.get("experts") == "1"
+    threading.Thread(target=refresh.refresh_all, kwargs={"force_odds": force_odds, "force_experts": force_exp},
+                     daemon=True).start()
+    flash("Refresh started - reload in a minute." + (" (includes an Odds API pull)" if force_odds else ""))
+    return redirect(request.referrer or url_for("main.index"))
+
+
+@bp.post("/settings/odds-key")
+def set_key():
+    key = request.form.get("key", "").strip()
+    if key:
+        Config.set_odds_key(key)
+        flash("Odds API key saved to .env.")
+    return redirect(url_for("main.sources"))
+
+
+@bp.post("/game/<gid>/expert")
+def add_expert(gid):
+    g = db.query_one("SELECT * FROM games WHERE id=?", (gid,))
+    team = request.form.get("pick_team")
+    if not g or team not in (g["home"], g["away"]):
+        abort(400)
+    line = request.form.get("line", type=float)
+    db.execute("""INSERT INTO expert_picks(game_id, source, expert, pick_team, pick_type, line, manual, fetched_at)
+                  VALUES(?,?,?,?,?,?,1,?) ON CONFLICT(game_id, source, expert, pick_type) DO UPDATE SET
+                  pick_team=excluded.pick_team, line=excluded.line, manual=1, fetched_at=excluded.fetched_at""",
+               (gid, request.form.get("source") or "Manual", request.form.get("expert") or "Me", team,
+                "ats" if line is not None else "su", line, db.utcnow()))
+    threading.Thread(target=refresh._step, args=("Predictions", refresh.run_predictions), daemon=True).start()
+    flash("Pick added; prediction updating.")
+    return redirect(url_for("main.game", gid=gid))
+
+
+@bp.post("/expert/<int:pid>/delete")
+def del_expert(pid):
+    row = db.query_one("SELECT game_id FROM expert_picks WHERE id=?", (pid,))
+    db.execute("DELETE FROM expert_picks WHERE id=?", (pid,))
+    return redirect(url_for("main.game", gid=row["game_id"]) if row else url_for("main.index"))
+
+
+@bp.app_template_global()
+def phi(price):
+    return payout(price)

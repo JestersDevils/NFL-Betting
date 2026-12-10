@@ -1,0 +1,450 @@
+"""v2 trading engine: scan Kalshi NFL contracts, price them with the EV model, and (optionally) trade.
+
+Safety model
+  * modes: paper (simulated fills, default) / demo (Kalshi demo exchange, fake money) / live (real money).
+    Live requires KALSHI_ALLOW_LIVE=1 in .env AND an explicit "LIVE" confirmation in the UI.
+  * auto-trading is off by default and is switched off on every mode change, on the kill switch and
+    when the daily loss limit is hit.
+  * every order passes server-side limits: stake per trade, max per game, max total exposure, daily loss
+    limit, minimum expected profit, price band, kickoff cutoff, fresh model inputs, no stacking a ticker.
+  * orders are immediate-or-cancel limit orders at the displayed price (never market orders); nothing
+    trades after the cutoff before kickoff (the model is pre-game only).
+"""
+import logging
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .. import db
+from ..config import Config
+from ..model import predictor
+from ..services import context
+from ..services.refresh import build_context, upcoming_games
+from . import markets
+from .client import KalshiClient, KalshiError
+
+log = logging.getLogger("nflbet.trading")
+ET = ZoneInfo("America/New_York")
+
+DEFAULTS = {
+    "mode": "paper", "auto": False, "killed": False, "halt_reason": None,
+    "stake": 10.0,             # $ per trade (contracts x price + fees)
+    "max_per_game": 30.0,      # $ open exposure per game, all contracts
+    "max_total": 200.0,        # $ open exposure overall
+    "daily_loss_limit": 50.0,  # $ equity drop since start of day (ET) -> auto-trading halts
+    "min_ev": 0.03,            # expected profit per $1 staked (paper: > 0; buffer for model error)
+    "min_edge": 0.03,          # model prob minus all-in cost per contract (absolute; guards tail-shape error)
+    # the paper's analysis concerns lines near the median; deep-tail contracts (cheap longshots) mostly
+    # reflect distribution-shape error, so the default band keeps to the central region
+    "min_price": 0.20, "max_price": 0.80,
+    "max_positions_per_game": 2,
+    "cutoff_min": 10,          # stop trading this many minutes before kickoff
+    "max_stale_min": 180,      # model inputs must have refreshed within this window
+    "kinds": ["game", "spread", "total"],
+    "paper_bankroll": 1000.0,
+}
+MODES = ("paper", "demo", "live")
+
+
+class Engine:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.opps = []
+        self.contracts = {}
+        self.last_cycle = None
+        self.last_error = None
+        self._client = {}
+
+    # ---------------------------------------------------------------- settings
+    def settings(self):
+        s = dict(DEFAULTS)
+        s.update(db.get_meta("trading_settings") or {})
+        return s
+
+    def save_settings(self, **kw):
+        s = self.settings()
+        s.update(kw)
+        db.set_meta("trading_settings", s)
+        return s
+
+    def update_limits(self, form):
+        s = self.settings()
+        for k in ("stake", "max_per_game", "max_total", "daily_loss_limit", "min_ev", "min_edge", "min_price",
+                  "max_price", "paper_bankroll"):
+            if form.get(k) not in (None, ""):
+                s[k] = max(0.0, float(form[k]))
+        for k in ("cutoff_min", "max_stale_min", "max_positions_per_game"):
+            if form.get(k) not in (None, ""):
+                s[k] = max(0, int(float(form[k])))
+        s["min_price"] = min(max(s["min_price"], 0.01), 0.99)
+        s["max_price"] = min(max(s["max_price"], s["min_price"]), 0.99)
+        kinds = [k for k in ("game", "spread", "total") if form.get(f"kind_{k}")]
+        s["kinds"] = kinds or s["kinds"]
+        db.set_meta("trading_settings", s)
+        return s
+
+    def set_mode(self, mode, confirm=""):
+        if mode not in MODES:
+            raise ValueError("unknown mode")
+        if mode == "live":
+            if not Config.KALSHI_ALLOW_LIVE:
+                raise ValueError("Live trading is disabled. Set KALSHI_ALLOW_LIVE=1 in .env and restart.")
+            if confirm.strip() != "LIVE":
+                raise ValueError('Type LIVE to confirm real-money trading.')
+        if mode in ("demo", "live"):
+            self.client(mode).balance()  # fail fast on bad credentials
+        return self.save_settings(mode=mode, auto=False)
+
+    def client(self, mode=None):
+        mode = mode or self.settings()["mode"]
+        if mode == "paper":
+            return None
+        if mode not in self._client:
+            if mode == "demo":
+                self._client[mode] = KalshiClient("demo", Config.KALSHI_DEMO_KEY_ID, Config.KALSHI_DEMO_PRIVATE_KEY_PATH)
+            else:
+                self._client[mode] = KalshiClient("live", Config.KALSHI_LIVE_KEY_ID, Config.KALSHI_LIVE_PRIVATE_KEY_PATH)
+        return self._client[mode]
+
+    # ---------------------------------------------------------------- scan
+    def scan(self):
+        s = self.settings()
+        ctx = context.get()
+        games = {g["id"]: g for g in upcoming_games()}
+        models = {}
+        for gid, g in games.items():
+            res = predictor.predict(build_context(g, ctx), ctx["spread_model"], ctx["total_model"])
+            if res:
+                models[gid] = res
+        raw = markets.fetch_contracts(tuple(s["kinds"]))
+        contracts, opps = {}, []
+        for m in raw:
+            c = markets.parse_contract(m)
+            if not c or not c["pair"]:
+                continue
+            g = self._match(c, games)
+            if not g:
+                continue
+            c["game_id"] = g["id"]
+            contracts[c["ticker"]] = c
+            res = models.get(g["id"])
+            if not res:
+                continue
+            p_yes = markets.yes_probability(c, g["home"], res["F"], res.get("Ft"))
+            if p_yes is None:
+                continue
+            for side in markets.price_sides(c, p_yes, Config.KALSHI_TAKER_FEE_RATE):
+                opps.append({
+                    **side, "ticker": c["ticker"], "kind": c["kind"], "game_id": g["id"],
+                    "matchup": f"{g['away']} @ {g['home']}", "kickoff": g["kickoff"],
+                    "description": markets.describe(c, g["home"], g["away"]),
+                    "team": c["team"], "strike": c["strike"], "volume": c["volume"],
+                })
+        opps.sort(key=lambda o: -o["ev"])
+        with self.lock:
+            self.opps, self.contracts = opps, contracts
+        return opps
+
+    @staticmethod
+    def _match(c, games):
+        for g in games.values():
+            if {g["home"], g["away"]} != set(c["pair"]):
+                continue
+            ko = datetime.fromisoformat(g["kickoff"].replace("Z", "+00:00"))
+            if c["time"] is None or abs(c["time"] - ko) <= timedelta(days=2):
+                return g
+        return None
+
+    # ---------------------------------------------------------------- portfolio view
+    def portfolio(self):
+        """-> dict(cash, exposure, equity, positions[{ticker, side, count, cost, mark, value, game_id, ...}])."""
+        s = self.settings()
+        if s["mode"] == "paper":
+            rows = db.query("SELECT * FROM paper_positions WHERE settled=0")
+            realized = db.query_one("SELECT COALESCE(SUM(payout - cost - fees), 0) AS r FROM paper_positions "
+                                    "WHERE settled=1")["r"]
+            positions, exposure, value = [], 0.0, 0.0
+            for r in rows:
+                mark = self._mark(r["ticker"], r["side"])
+                v = r["count"] * mark if mark is not None else r["cost"]
+                exposure += r["cost"] + r["fees"]
+                value += v
+                positions.append({**r, "mark": mark, "value": v, "pnl": v - r["cost"] - r["fees"]})
+            cash = s["paper_bankroll"] + realized - exposure
+            return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
+                    "realized": realized}
+        cl = self.client()
+        bal = cl.balance()
+        cash = float(bal.get("balance_dollars") or (bal.get("balance", 0) / 100))
+        positions, exposure, value = [], 0.0, 0.0
+        for p in cl.positions():
+            n = float(p.get("position_fp") or 0)
+            if n == 0:
+                continue
+            side = "YES" if n > 0 else "NO"
+            cost = float(p.get("market_exposure_dollars") or 0)
+            fees = float(p.get("fees_paid_dollars") or 0)
+            mark = self._mark(p["ticker"], side)
+            v = abs(n) * mark if mark is not None else cost
+            exposure += cost
+            value += v
+            c = self.contracts.get(p["ticker"], {})
+            positions.append({"ticker": p["ticker"], "side": side, "count": abs(n), "cost": cost, "fees": fees,
+                              "mark": mark, "value": v, "pnl": v - cost - fees, "game_id": c.get("game_id"),
+                              "description": markets.describe(c, "", "") if c else p["ticker"]})
+        return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
+                "realized": None}
+
+    def _mark(self, ticker, side):
+        c = self.contracts.get(ticker)
+        if not c:
+            return None
+        if side == "YES":
+            return c["yes_bid"]
+        return (1 - c["yes_ask"]) if c["yes_ask"] else None
+
+    # ---------------------------------------------------------------- checks
+    def _inputs_fresh(self, s):
+        last = db.get_meta("last_refresh")
+        if not last:
+            return False
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(last)
+        return age <= timedelta(minutes=s["max_stale_min"])
+
+    def check(self, o, s, port, pending_game=None, manual=False):
+        """Return (ok, reason, count, cost)."""
+        if s["killed"]:
+            return False, "kill switch on", 0, 0
+        if port.get("cash") is None:
+            return False, "portfolio unavailable", 0, 0
+        if not manual and o["ev"] < s["min_ev"]:
+            return False, f"EV below {s['min_ev']:.2f}", 0, 0
+        if o["ev"] <= 0:
+            return False, "no positive expected profit", 0, 0
+        if not (s["min_price"] <= o["price"] <= s["max_price"]):
+            return False, "price outside band", 0, 0
+        ko = datetime.fromisoformat(o["kickoff"].replace("Z", "+00:00"))
+        if ko - datetime.now(timezone.utc) < timedelta(minutes=s["cutoff_min"]):
+            return False, "too close to kickoff", 0, 0
+        if not self._inputs_fresh(s):
+            return False, "model inputs stale - run a refresh", 0, 0
+        held = {(p["ticker"], p["side"]) for p in port["positions"]}
+        if (o["ticker"], o["side"]) in held:
+            return False, "already holding", 0, 0
+        if (o["ticker"], "NO" if o["side"] == "YES" else "YES") in held:
+            return False, "holding the other side", 0, 0
+        n_game = sum(1 for p in port["positions"] if p.get("game_id") == o["game_id"])
+        n_game += (pending_game or {}).get(("n", o["game_id"]), 0)
+        if n_game >= s["max_positions_per_game"]:
+            return False, "max positions for this game", 0, 0
+        game_exp = sum(p["cost"] for p in port["positions"] if p.get("game_id") == o["game_id"])
+        game_exp += (pending_game or {}).get(o["game_id"], 0)
+        room = min(s["stake"], s["max_per_game"] - game_exp, s["max_total"] - port["exposure"], port["cash"])
+        unit = o["price"] + markets.fee(1, o["price"], Config.KALSHI_TAKER_FEE_RATE)
+        count = int(room // unit) if room > 0 else 0
+        if o.get("size"):
+            count = min(count, int(o["size"]))
+        while count > 0 and count * o["price"] + markets.fee(count, o["price"], Config.KALSHI_TAKER_FEE_RATE) > room:
+            count -= 1
+        if count < 1:
+            return False, "limit reached (stake / game / total / cash)", 0, 0
+        cost = count * o["price"] + markets.fee(count, o["price"], Config.KALSHI_TAKER_FEE_RATE)
+        # re-check with the real fee for this order size (fees round up to the cent per order)
+        unit_cost = cost / count
+        ev_real, edge_real = o["p"] / unit_cost - 1, o["p"] - unit_cost
+        if not manual and ev_real < s["min_ev"]:
+            return False, f"EV after fees {ev_real:+.3f} below min", 0, 0
+        if not manual and edge_real < s["min_edge"]:
+            return False, f"edge {edge_real * 100:.1f}c below {s['min_edge'] * 100:.0f}c", 0, 0
+        if ev_real <= 0:
+            return False, "no positive expected profit after fees", 0, 0
+        return True, "ready", count, cost
+
+    # ---------------------------------------------------------------- execution
+    def execute(self, o, count, source):
+        s = self.settings()
+        mode = s["mode"]
+        rec = {"ts": db.utcnow(), "mode": mode, "source": source, "game_id": o["game_id"], "ticker": o["ticker"],
+               "kind": o["kind"], "description": o["description"], "side": o["side"], "count": count,
+               "price": o["price"], "model_p": o["p"], "ev": o["ev"]}
+        if mode == "paper":
+            fees = markets.fee(count, o["price"], Config.KALSHI_TAKER_FEE_RATE)
+            rec.update(status="filled", fill_count=count, avg_price=o["price"], fees=fees,
+                       client_order_id=f"paper-{uuid.uuid4().hex[:12]}")
+            c = self.contracts.get(o["ticker"], {})
+            with db.connect() as cx:
+                cx.execute("""INSERT INTO paper_positions(ticker, side, game_id, kind, team, strike, description,
+                              count, cost, fees, opened_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                              ON CONFLICT(ticker, side, settled) DO UPDATE SET count=count+excluded.count,
+                              cost=cost+excluded.cost, fees=fees+excluded.fees""",
+                           (o["ticker"], o["side"], o["game_id"], o["kind"], c.get("team"), c.get("strike"),
+                            o["description"], count, count * o["price"], fees, rec["ts"]))
+        else:
+            try:
+                resp, coid = self.client(mode).create_order(o["ticker"], o["book_side"], count, o["api_price"])
+                filled = float(resp.get("fill_count") or 0)
+                avg = resp.get("average_fill_price")
+                avg_yes = float(avg) if avg is not None else None
+                rec.update(order_id=resp.get("order_id"), client_order_id=coid, fill_count=filled,
+                           avg_price=(avg_yes if o["side"] == "YES" else 1 - avg_yes) if avg_yes is not None else None,
+                           fees=float(resp.get("average_fee_paid") or 0) * filled,
+                           status="filled" if filled >= count else "partial" if filled > 0 else "unfilled")
+            except KalshiError as e:
+                rec.update(status="unknown" if e.status >= 500 or e.status == 408 else "rejected", error=str(e))
+            except Exception as e:  # timeout etc.: the order may exist - never auto-retry
+                rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
+        cols = ",".join(rec)
+        db.execute(f"INSERT INTO trade_orders({cols}) VALUES({','.join('?' * len(rec))})", tuple(rec.values()))
+        return rec
+
+    def manual_trade(self, ticker, side):
+        with self.lock:
+            self.scan()
+            o = next((x for x in self.opps if x["ticker"] == ticker and x["side"] == side), None)
+            if not o:
+                raise ValueError("contract no longer available")
+            s = self.settings()
+            ok, reason, count, _ = self.check(o, s, self.portfolio(), manual=True)
+            if not ok:
+                raise ValueError(reason)
+            return self.execute(o, count, "manual")
+
+    # ---------------------------------------------------------------- paper settlement
+    def settle_paper(self):
+        for p in db.query("SELECT pp.*, g.home, g.away, g.home_score, g.away_score, g.status FROM paper_positions pp "
+                          "JOIN games g ON g.id=pp.game_id WHERE pp.settled=0"):
+            if p["status"] != "post" or p["home_score"] is None:
+                continue
+            m = p["home_score"] - p["away_score"]
+            t = p["home_score"] + p["away_score"]
+            if p["kind"] == "game":
+                yes = (m > 0) if p["team"] == p["home"] else (m < 0)
+                if m == 0:
+                    payout = 0.5 * p["count"]  # Kalshi: a tie resolves at $0.50 per side
+                    self._settle(p, payout)
+                    continue
+            elif p["kind"] == "spread":
+                yes = (m > p["strike"]) if p["team"] == p["home"] else (-m > p["strike"])
+            else:
+                yes = t > p["strike"]
+            win = yes if p["side"] == "YES" else not yes
+            self._settle(p, float(p["count"]) if win else 0.0)
+
+    @staticmethod
+    def _settle(p, payout):
+        db.execute("UPDATE paper_positions SET settled=1, payout=?, settled_at=? WHERE id=?",
+                   (payout, db.utcnow(), p["id"]))
+
+    # ---------------------------------------------------------------- cycle
+    def day_start_equity(self, mode):
+        start = datetime.now(ET).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        r = db.query_one("SELECT equity FROM equity_snapshots WHERE mode=? AND ts>=? ORDER BY ts LIMIT 1",
+                         (mode, start.isoformat()))
+        return r["equity"] if r else None
+
+    def cycle(self):
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            s = self.settings()
+            self.scan()
+            if s["mode"] == "paper":
+                self.settle_paper()
+            port = self.portfolio()
+            db.execute("INSERT INTO equity_snapshots(ts, mode, cash, exposure, equity) VALUES(?,?,?,?,?)",
+                       (db.utcnow(), s["mode"], port["cash"], port["exposure"], port["equity"]))
+            start = self.day_start_equity(s["mode"])
+            if start is not None and start - port["equity"] >= s["daily_loss_limit"] and s["auto"]:
+                self.save_settings(auto=False, halt_reason=f"daily loss limit hit ({start - port['equity']:.2f})")
+                s = self.settings()
+            placed = 0
+            if s["auto"] and not s["killed"]:
+                pending = {}
+                for o in self.opps:
+                    if o["ev"] < s["min_ev"]:
+                        break
+                    ok, reason, count, cost = self.check(o, s, port, pending)
+                    if not ok:
+                        continue
+                    rec = self.execute(o, count, "auto")
+                    placed += 1
+                    if rec["status"] in ("filled", "partial", "unknown"):
+                        pending[o["game_id"]] = pending.get(o["game_id"], 0) + cost
+                        pending[("n", o["game_id"])] = pending.get(("n", o["game_id"]), 0) + 1
+                        port = self.portfolio()
+                    time.sleep(0.2)  # well under Kalshi's write rate limit
+            self.last_cycle = {"ts": db.utcnow(), "placed": placed, "opps": len(self.opps)}
+            self.last_error = None
+        except Exception as e:  # noqa: BLE001
+            log.exception("trading cycle failed")
+            self.last_error = f"{type(e).__name__}: {e}"
+        finally:
+            self.lock.release()
+
+    def kill(self):
+        self.save_settings(auto=False, killed=True, halt_reason="kill switch")
+        cancelled = 0
+        s = self.settings()
+        if s["mode"] != "paper":
+            cl = self.client()
+            for o in cl.orders("resting"):
+                try:
+                    cl.cancel_order(o["order_id"], o["ticker"])
+                    cancelled += 1
+                except KalshiError as e:
+                    log.warning("cancel failed: %s", e)
+        return cancelled
+
+    def resume(self):
+        return self.save_settings(killed=False, halt_reason=None)
+
+    def set_auto(self, on):
+        s = self.settings()
+        if on and s["killed"]:
+            raise ValueError("Reset the kill switch first")
+        return self.save_settings(auto=bool(on), halt_reason=None if on else s.get("halt_reason"))
+
+    # ---------------------------------------------------------------- UI state
+    def state(self):
+        s = self.settings()
+        err = self.last_error
+        try:
+            port = self.portfolio()
+        except Exception as e:  # noqa: BLE001
+            port = {"cash": None, "exposure": None, "equity": None, "positions": [], "realized": None}
+            err = f"portfolio: {e}"
+        start = self.day_start_equity(s["mode"])
+        opps = []
+        pending = {}
+        for o in self.opps[:150]:
+            ok, reason, count, cost = self.check(o, s, port, pending)
+            opps.append({**o, "ok": ok, "reason": reason, "count": count, "cost": cost})
+        model_p = {(o["ticker"], o["side"]): o for o in self.opps}
+        for p in port["positions"]:
+            m = model_p.get((p["ticker"], p["side"]))
+            p["model_p"] = m["p"] if m else None
+        resting = []
+        if s["mode"] != "paper":
+            try:
+                resting = self.client().orders("resting")
+            except Exception as e:  # noqa: BLE001
+                err = f"orders: {e}"
+        return {
+            "settings": s, "allow_live": Config.KALSHI_ALLOW_LIVE,
+            "has_demo_keys": bool(Config.KALSHI_DEMO_KEY_ID and Config.KALSHI_DEMO_PRIVATE_KEY_PATH),
+            "has_live_keys": bool(Config.KALSHI_LIVE_KEY_ID and Config.KALSHI_LIVE_PRIVATE_KEY_PATH),
+            "portfolio": port, "day_pnl": (port["equity"] - start) if (start is not None and port["equity"] is not None) else None,
+            "opportunities": opps, "resting": resting,
+            "orders": db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT 50", (s["mode"],)),
+            "equity": db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 2000",
+                               (s["mode"],))[::-1],
+            "settled": db.query("SELECT * FROM paper_positions WHERE settled=1 ORDER BY settled_at DESC LIMIT 30")
+            if s["mode"] == "paper" else [],
+            "last_cycle": self.last_cycle, "error": err, "last_refresh": db.get_meta("last_refresh"),
+        }
+
+
+ENGINE = Engine()
+
