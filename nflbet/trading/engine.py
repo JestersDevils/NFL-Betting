@@ -45,6 +45,10 @@ DEFAULTS = {
     "max_spread": 0.10,        # skip taking when the bid/ask spread is wider than this
     "min_volume": 0,           # skip contracts with less traded volume than this
     "max_drawdown": 100.0,     # $ drop from peak equity -> auto-trading halts (0 = off; Prediction Arena)
+    # sizing: "fixed" = stake x strategy multiplier; "kelly" = fraction of Kelly on current equity, capped at
+    # that stake. Fractional Kelly = full Kelly on a belief shrunk toward the market price (Beygelzimer,
+    # Langford & Pennock), so the fraction is how much you trust the edge.
+    "sizing": "fixed", "kelly_fraction": 0.25,
     "cutoff_min": 10,          # stop trading this many minutes before kickoff
     "max_stale_min": 180,      # model inputs must have refreshed within this window
     "kinds": ["game", "spread", "total"],
@@ -82,7 +86,8 @@ class Engine:
     def update_limits(self, form):
         s = self.settings()
         for k in ("stake", "max_per_game", "max_total", "daily_loss_limit", "min_ev", "min_edge", "min_price",
-                  "max_price", "paper_bankroll", "close_slippage", "max_spread", "min_volume", "max_drawdown"):
+                  "max_price", "paper_bankroll", "close_slippage", "max_spread", "min_volume", "max_drawdown",
+                  "kelly_fraction"):
             if form.get(k) not in (None, ""):
                 s[k] = max(0.0, float(form[k]))
         for k in ("cutoff_min", "max_stale_min", "max_positions_per_game"):
@@ -90,6 +95,9 @@ class Engine:
                 s[k] = max(0, int(float(form[k])))
         s["min_price"] = min(max(s["min_price"], 0.01), 0.99)
         s["max_price"] = min(max(s["max_price"], s["min_price"]), 0.99)
+        if form.get("sizing") in ("fixed", "kelly"):
+            s["sizing"] = form["sizing"]
+        s["kelly_fraction"] = min(max(s["kelly_fraction"], 0.0), 1.0)
         kinds = [k for k in ("game", "spread", "total") if form.get(f"kind_{k}")]
         s["kinds"] = kinds or s["kinds"]
         db.set_meta("trading_settings", s)
@@ -137,6 +145,9 @@ class Engine:
                 models[gid] = res
             market[gid] = self._market_only(gid, gctx, ctx)
         raw = markets.fetch_contracts(tuple(s["kinds"]))
+        poly = {}
+        for q in db.query("SELECT * FROM polymarket_quotes WHERE mid IS NOT NULL"):
+            poly.setdefault(q["game_id"], []).append(q)
         contracts, model_p = {}, {}
         for m in raw:
             c = markets.parse_contract(m)
@@ -152,10 +163,12 @@ class Engine:
                 p_yes = markets.yes_probability(c, g["home"], res["F"], res.get("Ft"))
                 if p_yes is not None:
                     model_p[c["ticker"]] = p_yes
+            c["book_p"] = self._book_p(c, g, market.get(g["id"]))
+            c["poly_p"] = self._poly_p(c, poly.get(g["id"], []))
         self._record_ticks(contracts)
         fee_take, fee_make = self.fee_rates()
         env = {"contracts": contracts, "games": games, "model_p": model_p, "market": market,
-               "fee_take": fee_take, "fee_make": fee_make}
+               "fee_take": fee_take, "fee_make": fee_make, "news": self._news(), "hist": self._hist()}
         opps, errors = strategies.generate(env)
         opps.sort(key=lambda o: -o["ev"])
         with self.lock:
@@ -176,11 +189,55 @@ class Engine:
                 "Ft": (lambda x: tm.cdf(x, tau)) if tau is not None else None}
 
     @staticmethod
+    def _book_p(c, g, mk):
+        """Sportsbook-only probability that this Kalshi contract resolves YES."""
+        if not mk:
+            return None
+        if c["kind"] == "game" and mk.get("home_prob"):
+            return mk["home_prob"] if c["team"] == g["home"] else 1 - mk["home_prob"]
+        if mk.get("F") is None:
+            return None
+        return markets.yes_probability(c, g["home"], mk["F"], mk.get("Ft"))
+
+    @staticmethod
+    def _poly_p(c, quotes):
+        """Matching Polymarket mid (same team / strike), or None. Pricing comparison only."""
+        for q in quotes:
+            if q["kind"] != c["kind"]:
+                continue
+            if c["kind"] == "game" and q["team"] == c["team"]:
+                return q["mid"]
+            if c["kind"] == "spread" and q["team"] == c["team"] and abs((q["strike"] or 0) - c["strike"]) < 1e-6:
+                return q["mid"]
+            if c["kind"] == "total" and abs((q["strike"] or 0) - c["strike"]) < 1e-6:
+                return q["mid"]
+        return None
+
+    @staticmethod
+    def _news():
+        since = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+        out = {}
+        for r in db.query("SELECT game_id, MAX(ts) AS ts FROM news_events WHERE ts>=? GROUP BY game_id", (since,)):
+            out[r["game_id"]] = datetime.fromisoformat(r["ts"])
+        return out
+
+    @staticmethod
+    def _hist(hours=12):
+        """ticker -> [(ts, book_p, mid)] oldest first, from the engine's own scan history."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        out = {}
+        for r in db.query("SELECT ts, ticker, bid, ask, book_p FROM kalshi_ticks WHERE ts>=? ORDER BY ts", (since,)):
+            out.setdefault(r["ticker"], []).append(
+                (datetime.fromisoformat(r["ts"]), r["book_p"], (r["bid"] + r["ask"]) / 2 if r["bid"] and r["ask"] else None))
+        return out
+
+    @staticmethod
     def _record_ticks(contracts):
         now = db.utcnow()
-        rows = [(now, t, c["yes_bid"], c["yes_ask"]) for t, c in contracts.items() if c["yes_bid"] and c["yes_ask"]]
+        rows = [(now, t, c["yes_bid"], c["yes_ask"], c.get("book_p"), c.get("poly_p"))
+                for t, c in contracts.items() if c["yes_bid"] and c["yes_ask"]]
         with db.connect() as cx:
-            cx.executemany("INSERT INTO kalshi_ticks(ts, ticker, bid, ask) VALUES(?,?,?,?)", rows)
+            cx.executemany("INSERT INTO kalshi_ticks(ts, ticker, bid, ask, book_p, poly_p) VALUES(?,?,?,?,?,?)", rows)
             cx.execute("DELETE FROM kalshi_ticks WHERE ts < ?",
                        ((datetime.now(timezone.utc) - timedelta(days=4)).isoformat(),))
 
@@ -301,9 +358,13 @@ class Engine:
         game_exp += sum(r["reserved"] for r in resting if r.get("game_id") == o["game_id"])
         game_exp += pending_game.get(o["game_id"], 0)
         stake = s["stake"] * o.get("stake_mult", 1.0)
+        rate = o.get("fee_rate", self.fee_rates()[0])
+        if s.get("sizing") == "kelly":
+            k = o["price"] + markets.fee(100, o["price"], rate) / 100
+            f_star = (o["p"] - k) / (1 - k) if k < 1 else 0          # Kelly fraction for a binary contract
+            stake = min(stake, max(f_star, 0) * s.get("kelly_fraction", 0.25) * max(port.get("equity") or 0, 0))
         room = min(stake, s["max_per_game"] - game_exp, s["max_total"] - port["exposure"] - reserved,
                    port["cash"] - reserved)
-        rate = o.get("fee_rate", self.fee_rates()[0])
         unit = o["price"] + markets.fee(1, o["price"], rate)
         count = int(room // unit) if room > 0 else 0
         if o.get("size"):
@@ -311,6 +372,8 @@ class Engine:
         while count > 0 and count * o["price"] + markets.fee(count, o["price"], rate) > room:
             count -= 1
         if count < 1:
+            if s.get("sizing") == "kelly" and stake < unit:
+                return False, "Kelly stake below one contract", 0, 0
             return False, "limit reached (stake / game / total / cash)", 0, 0
         cost = count * o["price"] + markets.fee(count, o["price"], rate)
         # re-check with the real fee for this order size (fees round up to the cent per order)
@@ -488,6 +551,7 @@ class Engine:
         """Cancel maker orders that timed out, need re-pricing, lost their edge, or are inside the cutoff."""
         cfg = strategies.settings()["maker"]
         want = {(o["ticker"], o["side"]): o for o in self.opps if o.get("strategy") == "maker"}
+        penv = {"games": self.games, "news": self._news(), "hist": self._hist(2)}
         now = datetime.now(timezone.utc)
         for r in self.resting(s):
             age = now - datetime.fromisoformat(r["ts"])
@@ -502,6 +566,8 @@ class Engine:
                 reason = "maker strategy disabled"
             elif age > timedelta(minutes=cfg["ttl_min"]):
                 reason = f"time-to-live {cfg['ttl_min']} min"
+            elif strategies.maker_pause(r["game_id"], r["ticker"], cfg, penv):
+                reason = strategies.maker_pause(r["game_id"], r["ticker"], cfg, penv)
             elif o is None or o["edge"] < o["min_edge"]:
                 reason = "edge gone"
             elif abs(o["api_price"] - (r["api_price"] or 0)) >= cfg["requote"] - 1e-9:
@@ -545,6 +611,27 @@ class Engine:
                          (mode, start.isoformat()))
         return r["equity"] if r else None
 
+    def update_clv(self):
+        """Closing-line value for every filled buy whose game has kicked off: the bought side's Kalshi mid and
+        sportsbook probability at the last scan before kickoff, minus what we paid."""
+        rows = db.query("""SELECT t.id, t.ticker, t.side, t.price, t.avg_price, g.kickoff FROM trade_orders t
+                           JOIN games g ON g.id=t.game_id
+                           WHERE t.clv IS NULL AND t.status IN ('filled','partial') AND t.description NOT LIKE 'CLOSE %'
+                             AND g.kickoff <= ? AND g.kickoff >= ?""",
+                        (db.utcnow(), (datetime.now(timezone.utc) - timedelta(days=4)).isoformat()))
+        for r in rows:
+            tk = db.query_one("SELECT bid, ask, book_p FROM kalshi_ticks WHERE ticker=? AND ts<=? ORDER BY ts DESC LIMIT 1",
+                              (r["ticker"], r["kickoff"]))
+            if not tk or not tk["bid"] or not tk["ask"]:
+                continue
+            m = (tk["bid"] + tk["ask"]) / 2
+            close = m if r["side"] == "YES" else 1 - m
+            bp = tk["book_p"]
+            close_b = None if bp is None else (bp if r["side"] == "YES" else 1 - bp)
+            paid = r["avg_price"] if r["avg_price"] is not None else r["price"]
+            db.execute("UPDATE trade_orders SET close_mid=?, close_book_p=?, clv=?, clv_book=? WHERE id=?",
+                       (close, close_b, close - paid, None if close_b is None else close_b - paid, r["id"]))
+
     def peak_equity(self, mode, since):
         r = db.query_one("SELECT MAX(equity) AS m FROM equity_snapshots WHERE mode=? AND ts>=?", (mode, since))
         return r["m"] if r else None
@@ -560,6 +647,7 @@ class Engine:
                 self.fill_paper_orders()
             else:
                 self.sync_resting(s)
+            self.update_clv()
             port = self.portfolio()
             db.execute("INSERT INTO equity_snapshots(ts, mode, cash, exposure, equity) VALUES(?,?,?,?,?)",
                        (db.utcnow(), s["mode"], port["cash"], port["exposure"], port["equity"]))
@@ -705,6 +793,17 @@ class Engine:
                     spread_k.append({"x": -c["strike"], "y": 1 - m, "label": f"{c['team']} by {c['strike'] + .5:g}+"})
             else:
                 total_k.append({"x": c["strike"], "y": m, "label": f"over {c['strike']:g}"})
+        spread_p, total_p = [], []   # Polymarket mids, same transformation (pricing comparison only)
+        for q in db.query("SELECT * FROM polymarket_quotes WHERE game_id=? AND mid IS NOT NULL", (gid,)):
+            m = q["mid"]
+            if q["kind"] == "game":
+                spread_p.append({"x": 0, "y": m if q["team"] == g["home"] else 1 - m, "label": f"{q['team']} to win"})
+            elif q["kind"] == "spread":
+                x = q["strike"] if q["team"] == g["home"] else -q["strike"]
+                y = m if q["team"] == g["home"] else 1 - m
+                spread_p.append({"x": x, "y": y, "label": f"{q['team']} by {q['strike'] + .5:g}+"})
+            else:
+                total_p.append({"x": q["strike"], "y": m, "label": f"over {q['strike']:g}"})
         xs = [x / 2 for x in range(-80, 81)]
         txs = [x / 2 for x in range(30, 161)]
         return {
@@ -715,6 +814,8 @@ class Engine:
             "spread_kalshi": sorted(spread_k, key=lambda p: p["x"]),
             "total_model": [{"x": x, "y": 1 - Ft(x)} for x in txs] if Ft else [],
             "total_kalshi": sorted(total_k, key=lambda p: p["x"]),
+            "spread_poly": sorted(spread_p, key=lambda p: p["x"]),
+            "total_poly": sorted(total_p, key=lambda p: p["x"]),
         }
 
     def kill(self):
@@ -746,9 +847,12 @@ class Engine:
     def strategy_stats(mode):
         out = {}
         for r in db.query("SELECT COALESCE(strategy, 'ev_model') AS st, COUNT(*) AS n, "
-                          "SUM(CASE WHEN status IN ('filled','partial') THEN 1 ELSE 0 END) AS filled "
+                          "SUM(CASE WHEN status IN ('filled','partial') THEN 1 ELSE 0 END) AS filled, "
+                          "COUNT(clv) AS clv_n, AVG(clv) AS clv, AVG(clv_book) AS clv_book, "
+                          "AVG(CASE WHEN clv IS NULL THEN NULL WHEN clv > 0 THEN 1.0 ELSE 0.0 END) AS clv_pos "
                           "FROM trade_orders WHERE mode=? AND description NOT LIKE 'CLOSE %' GROUP BY 1", (mode,)):
-            out[r["st"]] = {"orders": r["n"], "filled": r["filled"]}
+            out[r["st"]] = {"orders": r["n"], "filled": r["filled"], "clv_n": r["clv_n"], "clv": r["clv"],
+                            "clv_book": r["clv_book"], "clv_pos": r["clv_pos"]}
         if mode == "paper":
             for r in db.query("SELECT COALESCE(strategy, 'ev_model') AS st, SUM(settled=0) AS open, "
                               "SUM(settled!=0) AS closed, "

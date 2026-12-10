@@ -95,6 +95,7 @@ def game_card(g):
     first = db.query_one("SELECT * FROM consensus WHERE game_id=? ORDER BY fetched_at LIMIT 1", (gid,)) or {}
     pred = db.query_one("SELECT * FROM predictions WHERE game_id=?", (gid,))
     k = latest("kalshi", gid) or {}
+    pm = latest("polymarket", gid) or {}
     w = db.query_one("SELECT * FROM weather WHERE game_id=?", (gid,))
     inj_out = db.query("SELECT team, player, position, status FROM injuries WHERE game_id=? AND "
                        "(lower(status) LIKE '%out%' OR lower(status) LIKE '%doubtful%' OR lower(status) LIKE "
@@ -102,7 +103,7 @@ def game_card(g):
     n_exp = db.query_one("SELECT COUNT(*) AS n FROM expert_picks WHERE game_id=?", (gid,))["n"]
     open_spread = info.get("open_home_spread") if info.get("open_home_spread") is not None else first.get("home_spread")
     open_total = info.get("open_total") if info.get("open_total") is not None else first.get("total")
-    return {**g, "cons": cons, "info": info, "pred": pred, "kalshi": k, "weather": w, "inj_out": inj_out,
+    return {**g, "cons": cons, "info": info, "pred": pred, "kalshi": k, "poly": pm, "weather": w, "inj_out": inj_out,
             "n_experts": n_exp, "open_spread": open_spread, "open_total": open_total,
             "qb_out": [i for i in inj_out if (i["position"] or "") == "QB"]}
 
@@ -217,6 +218,11 @@ def history():
             if r["ml_units"] is not None:
                 s["ml_u"] += r["ml_units"]
                 s["ml_n"] += 1
+        # closing-line value: live picks only (backfilled picks were made AT the close, so CLV is 0 by design)
+        clvs = [r[k] for r in games if not r["backfill"] for k in ("ats_clv", "total_clv") if r.get(k) is not None]
+        s["clv_n"] = len(clvs)
+        s["clv_avg"] = sum(clvs) / len(clvs) if clvs else None
+        s["clv_pos"] = sum(1 for c in clvs if c > 0) / len(clvs) if clvs else None
         bets = sum(s["ats"]) + sum(s["tot"]) + s["ml_n"]
         s["bets"] = bets
         s["units"] = s["ats_u"] + s["tot_u"] + s["ml_u"]
@@ -284,6 +290,7 @@ def _after_tuning_change(refit):
         try:
             if refit:
                 context._cache.update(key=None, ctx=None)
+            refresh.recompute_consensus()
             refresh.run_predictions()
             if trading:
                 from ..trading.engine import ENGINE
@@ -308,7 +315,25 @@ def tuning_page():
         mode = ENGINE.settings()["mode"]
         stats = ENGINE.strategy_stats(mode)
     return render_template("tuning.html", groups=tuning.grouped(), trading=trading, strategies=strat,
-                           stats=stats, mode=mode, overlays=strategies.OVERLAYS)
+                           stats=stats, mode=mode, overlays=strategies.OVERLAYS,
+                           calib=db.get_meta("calibration_fit"), calib_status=db.get_meta("calibration_status") or {})
+
+
+@bp.post("/tuning/calibration/run")
+def run_calibration():
+    from flask import current_app
+    if not current_app.config.get("TRADING_ENABLED"):
+        abort(404)
+    from ..trading import calibration
+    calibration.start_background()
+    flash("Calibration study started. The first run downloads every settled Kalshi NFL contract and takes about "
+          "10-20 minutes; later runs only fetch new games. This page shows progress.")
+    return redirect(url_for("main.tuning_page") + "#calibration")
+
+
+@bp.route("/api/calibration")
+def calibration_api():
+    return jsonify({"status": db.get_meta("calibration_status") or {}, "fit": db.get_meta("calibration_fit")})
 
 
 @bp.post("/tuning/model")

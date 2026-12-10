@@ -67,7 +67,7 @@
     <div><h2 class="small">P(total points &gt; x)</h2><div class="legend" id="lg-ladder-t"></div>
       <div class="chart-box"><canvas id="ch-ladder-t"></canvas></div></div>
   </div>
-  <p class="small muted">Line = the model's probability curve (paper's line-conditional distribution shifted by the blended signals). Dots = Kalshi mid prices for every contract on this game. Where a dot sits below the line, YES is cheap per the model; above, NO is cheap. The table below is filtered to this game.</p>
+  <p class="small muted">Line = the model's probability curve (paper's line-conditional distribution shifted by the blended signals). Dots = Kalshi mid prices for every contract on this game; triangles = the same contracts on Polymarket (shown for pricing only, never traded). Where a dot sits below the line, YES is cheap per the model; above, NO is cheap. The table below is filtered to this game.</p>
 </div>
 
 <div class="card" id="strat-card">
@@ -102,7 +102,9 @@
     <form method="post" action="{{ url_for('trading.settings') }}" id="limits-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="form-grid">
-        <label>Stake per trade ($)<input name="stake" type="number" step="0.01" min="0"></label>
+        <label>Stake per trade ($): the cap when sizing by Kelly<input name="stake" type="number" step="0.01" min="0"></label>
+        <label>Sizing<select name="sizing"><option value="fixed">Fixed stake</option><option value="kelly">Fractional Kelly on equity</option></select></label>
+        <label>Kelly fraction (0.25 = quarter Kelly)<input name="kelly_fraction" type="number" step="0.05" min="0" max="1"></label>
         <label>Max open per game ($)<input name="max_per_game" type="number" step="0.01" min="0"></label>
         <label>Max total open exposure ($)<input name="max_total" type="number" step="0.01" min="0"></label>
         <label>Daily loss limit ($): halts auto<input name="daily_loss_limit" type="number" step="0.01" min="0"></label>
@@ -119,6 +121,7 @@
         <label><input type="checkbox" name="kind_spread" value="1"> Spreads</label>
         <label><input type="checkbox" name="kind_total" value="1"> Totals</label></div>
       <button type="submit">Save limits</button>
+      <p class="small muted">Kelly stake = fraction × (p − cost)/(1 − cost) × equity, never more than the stake above. Betting a fraction λ of Kelly is the same as full Kelly on a belief shrunk toward the market: λ·p + (1−λ)·price (Beygelzimer, Langford &amp; Pennock).</p>
       <p class="small muted">Min EV, min edge and the price band are set per strategy on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page.</p>
     </form>
   </div>

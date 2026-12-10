@@ -15,6 +15,11 @@ GROUPS = [
      "How much each source moves the model's median margin. Re-normalised over the sources available for a "
      "game, so only the ratios matter. The paper finds the market line is an unbiased median, so the market "
      "usually deserves the largest weight."),
+    ("books", "Sportsbook consensus",
+     "How the sportsbook prices are combined. Sharp books (Pinnacle, Circa, LowVig, BetOnline, Bookmaker) "
+     "take professional money and move first. Pinnacle only comes with the Odds API 'eu' region "
+     "(Settings → regions 'us,eu'), which costs one extra credit per pull. Changes re-derive the stored prices; "
+     "no API credits are used."),
     ("movement", "Line movement", "Extra lean in the direction the line moved since it opened (not from the paper)."),
     ("injuries", "Injuries & rest", "Applied to the Elo component only, since the market already prices news."),
     ("weather", "Weather (totals)", "Adjustments to the expected total for outdoor games."),
@@ -33,6 +38,12 @@ P = {
     "w_espn_fpi": dict(g="weights", d=0.13, lo=0, hi=1, step=0.01, label="ESPN FPI predictor"),
     "w_elo":      dict(g="weights", d=0.15, lo=0, hi=1, step=0.01, label="Elo + injuries + rest"),
     "w_experts":  dict(g="weights", d=0.10, lo=0, hi=1, step=0.01, label="Expert picks"),
+    "w_polymarket": dict(g="weights", d=0.08, lo=0, hi=1, step=0.01, label="Polymarket price (pricing only)",
+                         help="moneyline mid, used only when Polymarket's bid/ask spread is 10c or less"),
+    # sportsbook consensus
+    "devig_method": dict(g="books", d=1, lo=0, hi=2, step=1, label="De-vig method (0 proportional, 1 Shin, 2 power)",
+                         help="Shin (1993) shrinks longshots more, matching the favourite-longshot bias"),
+    "sharp_weight": dict(g="books", d=3.0, lo=1, hi=20, step=0.5, label="Sharp-book weight (x a retail book)"),
     # movement
     "momentum":     dict(g="movement", d=0.10, lo=0, hi=1, step=0.01, label="Lean per point of line movement",
                          help="0 = ignore movement; 0.25 = follow a 4-point move by 1 point"),

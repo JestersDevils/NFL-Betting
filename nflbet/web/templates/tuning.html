@@ -56,6 +56,46 @@
 </div>
 {% endif %}
 
+{% if trading %}
+<div class="card" id="calibration">
+  <h2>Calibration study: are Kalshi NFL prices probabilities? <span class="muted small">Le (2026); Bürgi, Deng &amp; Whelan (2025/26)</span></h2>
+  <p class="small">Uses every settled Kalshi NFL game, spread and total contract. The mid price at fixed times before kickoff is compared with how the contract actually settled.
+    Per horizon, it fits <b>P(YES) = logistic(a + b · logit(price))</b>. <b>b &gt; 1</b> means prices are squeezed toward 50¢ (longshots overpriced, favourites underpriced). <b>b &lt; 1</b> means prices are too extreme. <b>a ≠ 0</b> means a lean toward YES or NO.
+    Standard errors are clustered by game. Brier and log-loss "after" are out-of-sample (2-fold, split by game). A fit is <b>used</b> by the strategies only if it beats raw prices out of sample. Per market type first, then per horizon. Otherwise prices are taken at face value and the longshot strategy finds no edge, which is the honest answer.
+    The Favorite-longshot and Maker strategies use this curve (by hours to kickoff) when "Use the fitted calibration curve" is on.</p>
+  <div class="row small" id="calib-status">
+    {% if calib_status.state == 'running' %}<span class="badge warn">running</span> {{ calib_status.msg }}
+    {% elif calib_status.state == 'error' %}<span class="badge bad">error</span> {{ calib_status.msg }}
+    {% elif calib %}<span class="badge good">fitted</span> {{ calib.n }} price observations from {{ calib.games }} games (seasons {{ calib.seasons|join(', ') }}) · {{ calib.ts|et }}
+    {% else %}<span class="badge neutral">not run yet</span>{% endif %}
+    <form method="post" action="{{ url_for('main.run_calibration') }}" style="margin-left:auto"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button {{ 'disabled' if calib_status.state == 'running' }}>{{ 'Update study (new games only)' if calib else 'Run calibration study' }}</button></form>
+  </div>
+  {% if calib %}
+  {% macro fitrow(label, r) %}
+    {% set z = ((r.b - 1) / r.se_b) if r.se_b else none %}
+    <tr><td>{{ label }}</td><td class="num">{{ r.n }}</td><td class="num">{{ r.games }}</td>
+      <td class="num">{{ '%+.3f'|format(r.a) }} <span class="muted small">± {{ '%.3f'|format(1.96 * (r.se_a or 0)) }}</span></td>
+      <td class="num"><b>{{ '%.3f'|format(r.b) }}</b> <span class="muted small">± {{ '%.3f'|format(1.96 * (r.se_b or 0)) }}</span></td>
+      <td>{% if z is not none and z > 1.96 %}<span class="badge warn">too compressed: longshots overpriced</span>{% elif z is not none and z < -1.96 %}<span class="badge warn">too extreme</span>{% else %}<span class="badge neutral">not significant</span>{% endif %}</td>
+      <td class="num">{{ '%.4f'|format(r.brier_raw) }} → {{ '%.4f'|format(r.brier_cal) if r.brier_cal is defined else '–' }}
+        {% if r.brier_cal is defined and r.brier_cal < r.brier_raw %}<span class="badge good">used</span>{% else %}<span class="badge neutral">not used</span>{% endif %}</td>
+      <td class="num">{{ '%.4f'|format(r.logloss_raw) }} → {{ '%.4f'|format(r.logloss_cal) if r.logloss_cal is defined else '–' }}</td></tr>
+  {% endmacro %}
+  <div class="scroll"><table>
+    <tr><th>Horizon / market</th><th class="num">Prices</th><th class="num">Games</th><th class="num">a (95% CI)</th><th class="num">b (95% CI)</th><th>Reading</th><th class="num">Brier raw → after</th><th class="num">Log loss raw → after</th></tr>
+    {% for r in calib.horizons %}{{ fitrow((r.h|string) ~ ' h before kickoff', r) }}{% endfor %}
+    {% for r in calib.kinds %}{{ fitrow('all horizons: ' ~ r.kind, r) }}{% endfor %}
+    {{ fitrow('everything', calib.all) }}
+  </table></div>
+  <div class="grid cols-2" style="margin-top:12px">
+    <div><h2 class="small">Reliability: price vs how often YES won (all horizons)</h2><div class="legend" id="lg-rel"></div><div class="chart-box"><canvas id="ch-rel"></canvas></div></div>
+    <div class="small muted" style="align-self:center">Points on the diagonal mean a price of x¢ won x% of the time. Points below the diagonal on the left mean cheap contracts won less often than their price, the favourite-longshot bias. Bars show ±1.96 standard errors of each bucket (independence assumed, so they're optimistic). Contracts from the same game are correlated, so judge the fit by the clustered intervals in the table.</div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="card" id="model">
   <h2>Model tuning <span class="muted small">used by the predictions on This week{% if trading %} and by every strategy that uses the model{% endif %}</span></h2>
   <form method="post" action="{{ url_for('main.save_tuning') }}">
@@ -78,4 +118,34 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary">Reset model tuning to defaults</button></form>
   <p class="small muted">Prediction rows already locked for games that have kicked off keep the values they were made with. Changing a value in the paper or Elo sections rebuilds the distributions or ratings, which takes about 30 seconds.</p>
 </div>
+{% endblock %}
+{% block scripts %}
+{% if trading and calib %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<script>
+(function () {
+  const rel = {{ calib.reliability['all']|tojson }};
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const c1 = css("--series-1"), grid = css("--grid"), text2 = css("--text-secondary"), muted = css("--text-secondary");
+  document.getElementById("lg-rel").innerHTML = `<span><span class="sw" style="background:${c1}; height:8px; width:8px; border-radius:50%"></span>Observed YES rate per price bucket</span><span><span class="sw" style="background:${muted}"></span>Perfect calibration</span>`;
+  const errBars = { id: "err", afterDatasetsDraw(ch) {
+    const { ctx, scales: { x, y } } = ch; ctx.save(); ctx.strokeStyle = c1; ctx.lineWidth = 1.5;
+    rel.forEach(b => { const px = x.getPixelForValue(b.price); ctx.beginPath();
+      ctx.moveTo(px, y.getPixelForValue(Math.max(0, b.freq - 1.96 * b.se))); ctx.lineTo(px, y.getPixelForValue(Math.min(1, b.freq + 1.96 * b.se))); ctx.stroke(); });
+    ctx.restore(); } };
+  new Chart(document.getElementById("ch-rel"), {
+    type: "scatter", plugins: [errBars],
+    data: { datasets: [
+      { label: "Perfect", data: [{ x: 0, y: 0 }, { x: 1, y: 1 }], showLine: true, borderColor: muted, borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0 },
+      { label: "Observed", data: rel.map(b => ({ x: b.price, y: b.freq, n: b.n })), backgroundColor: c1, borderColor: css("--surface-1"), borderWidth: 2, pointRadius: 6, pointHoverRadius: 8 },
+    ] },
+    options: { responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { filter: i => i.datasetIndex === 1,
+        callbacks: { label: c => ` price ${(c.parsed.x * 100).toFixed(1)}¢ → won ${(c.parsed.y * 100).toFixed(1)}% (n=${c.raw.n})` } } },
+      scales: { x: { min: 0, max: 1, title: { display: true, text: "Kalshi mid price", color: text2 }, grid: { color: grid }, border: { display: false }, ticks: { color: text2, callback: v => (v * 100) + "¢" } },
+                y: { min: 0, max: 1, title: { display: true, text: "Share that settled YES", color: text2 }, grid: { color: grid }, border: { display: false }, ticks: { color: text2, callback: v => (v * 100) + "%" } } } },
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

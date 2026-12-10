@@ -32,7 +32,7 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from .. import db
-from . import markets
+from . import calibration, markets
 
 # ------------------------------------------------------------------ parameter registry
 COMMON = {
@@ -81,6 +81,10 @@ STRATEGIES = {
             "no_only": dict(d=1, lo=0, hi=1, step=1, label="Buy NO only (1 = yes)"),
             "model_weight": dict(d=0.0, lo=0, hi=1, step=0.05, label="Blend in the EV model (0-1)",
                                  help="0 = purely the recalibrated market price"),
+            "use_fit": dict(d=1, lo=0, hi=1, step=1, label="Use the fitted calibration curve (1 = yes)",
+                            help="from the calibration study (Tuning page), only where it beats raw prices out of "
+                                 "sample; otherwise prices are taken at face value. The slope above is used only "
+                                 "until a study has been run, or when this is 0"),
         },
     },
     "maker": {
@@ -105,6 +109,14 @@ STRATEGIES = {
             "jump_logit": dict(d=0.5, lo=0.1, hi=3, step=0.1, label="Jump = logit move larger than"),
             "jump_cool_min": dict(d=30, lo=0, hi=600, step=5, label="Pause quoting after a jump (min)"),
             "use_model": dict(d=1, lo=0, hi=1, step=1, label="Fair value = EV model (1) or recalibrated mid (0)"),
+            "pre_kick_pause_min": dict(d=100, lo=0, hi=600, step=5, label="Stop quoting this close to kickoff (min)",
+                                       help="inactives are announced ~90 min before kickoff: the riskiest time to "
+                                            "have stale quotes resting (Bartlett & O'Hara adverse selection)"),
+            "news_pause_min": dict(d=45, lo=0, hi=600, step=5, label="Pause a game after injury news (min)"),
+            "book_move_pause": dict(d=0.04, lo=0, hi=0.5, step=0.005,
+                                    label="Pause when sportsbook prob moved more than",
+                                    help="within the news window; sharp moves are news the Kalshi book may not "
+                                         "have absorbed yet. 0 = off"),
         },
     },
     "book_gap": {
@@ -119,6 +131,11 @@ STRATEGIES = {
             **_c(min_ev=0.02, min_edge=0.03),
             "max_age_min": dict(d=60, lo=5, hi=1440, step=5, label="Sportsbook odds no older than (min)"),
             "min_volume": dict(d=500, lo=0, hi=1e6, step=100, label="Min Kalshi contract volume"),
+            "lead_window_min": dict(d=0, lo=0, hi=1440, step=5, label="Lead-lag trigger window (min, 0 = off)",
+                                    help="only trade when the sportsbook probability moved within this window and "
+                                         "Kalshi has not caught up. Resolution is limited by how often odds refresh"),
+            "lead_min_move": dict(d=0.03, lo=0, hi=0.5, step=0.005, label="Lead-lag: min sportsbook move"),
+            "lead_catch": dict(d=0.5, lo=0, hi=1, step=0.05, label="Lead-lag: Kalshi moved less than this share of it"),
         },
     },
     "flow": {
@@ -247,6 +264,8 @@ def candidate(sid, cfg, env, c, side, price, p, fee_rate, order, why, book_side=
         "book_side": book_side, "api_price": api_price, "size": size, "fee_rate": fee_rate,
         "min_ev": cfg["min_ev"], "min_edge": cfg["min_edge"], "min_price": cfg["min_price"],
         "max_price": cfg["max_price"], "stake_mult": cfg["stake_mult"], "needs_model": needs_model,
+        "book_p": c.get("book_p") if side == "YES" else (1 - c["book_p"] if c.get("book_p") is not None else None),
+        "poly_p": c.get("poly_p") if side == "YES" else (1 - c["poly_p"] if c.get("poly_p") is not None else None),
     }
 
 
@@ -277,25 +296,33 @@ def run_ev_model(cfg, env):
 
 
 def calibrated(c, env, cfg):
+    """-> (p, label). Fitted curve from the calibration study when available and enabled, else the slope."""
     m = mid(c)
     if m is None:
         return None, None
     h = hours_to(env["games"][c["game_id"]]["kickoff"])
+    if cfg.get("use_fit", 1):
+        ab = calibration.curve(h, c["kind"])
+        if ab:
+            a, b = ab
+            if (a, b) == (0.0, 1.0):
+                return m, "study: no bias that holds out of sample"
+            return sigmoid(a + b * logit(m)), f"fitted a {a:+.2f} b {b:.2f} @ {h:.0f}h"
     full = cfg["horizon_h"] <= 0 or h >= cfg["horizon_h"]
     slope = cfg["slope"] if full else 1 + (cfg["slope"] - 1) * (h / cfg["horizon_h"])
-    return sigmoid(slope * logit(m)), slope
+    return sigmoid(slope * logit(m)), f"slope {slope:.2f}"
 
 
 def run_longshot(cfg, env):
     out = []
     for c in env["contracts"].values():
-        p_cal, slope = calibrated(c, env, cfg)
+        p_cal, how = calibrated(c, env, cfg)
         if p_cal is None:
             continue
         mp = env["model_p"].get(c["ticker"])
         w = cfg["model_weight"] if mp is not None else 0
         p = (1 - w) * p_cal + w * (mp or 0)
-        why = f"mid {mid(c):.2f} -> calibrated {p_cal:.3f} (slope {slope:.2f})"
+        why = f"mid {mid(c):.2f} -> calibrated {p_cal:.3f} ({how})"
         for o in take_sides("longshot", cfg, env, c, p, why, needs_model=w > 0):
             if cfg["no_only"] and o["side"] != "NO":
                 continue
@@ -321,6 +348,23 @@ def logit_vol(ticker, window_h):
     return math.sqrt(ss / hours), jump, jump_ts
 
 
+def maker_pause(gid, ticker, cfg, env):
+    """Reason the maker should not quote this game/contract right now, or None."""
+    g = env["games"].get(gid)
+    if g and hours_to(g["kickoff"]) * 60 <= cfg["pre_kick_pause_min"]:
+        return "inactives window"
+    win = timedelta(minutes=cfg["news_pause_min"])
+    now = datetime.now(timezone.utc)
+    news = env.get("news", {}).get(gid)
+    if cfg["news_pause_min"] and news and now - news < win:
+        return "injury news"
+    if cfg["book_move_pause"] and cfg["news_pause_min"]:
+        hist = [x for x in env.get("hist", {}).get(ticker, []) if x[1] is not None and now - x[0] <= win]
+        if len(hist) >= 2 and max(x[1] for x in hist) - min(x[1] for x in hist) >= cfg["book_move_pause"]:
+            return "sportsbook move"
+    return None
+
+
 def run_maker(cfg, env):
     out = []
     lcfg = settings()["longshot"]   # the recalibrated mid uses the longshot strategy's slope settings
@@ -332,7 +376,7 @@ def run_maker(cfg, env):
             fair = env["model_p"].get(c["ticker"])
         else:
             fair, _ = calibrated(c, env, lcfg)
-        if fair is None:
+        if fair is None or maker_pause(c["game_id"], c["ticker"], cfg, env):
             continue
         sigma, jump, jump_ts = logit_vol(c["ticker"], cfg["vol_window_h"])
         if jump_ts and jump >= cfg["jump_logit"] and \
@@ -375,8 +419,23 @@ def run_book_gap(cfg, env):
             p = markets.yes_probability(c, g["home"], mk["F"], mk["Ft"]) if mk.get("F") else None
         if p is None:
             continue
-        out += take_sides("book_gap", cfg, env, c, p,
-                          f"sportsbook consensus {p:.3f} ({int(age.total_seconds() // 60)} min old)")
+        why = f"sportsbook consensus {p:.3f} ({int(age.total_seconds() // 60)} min old)"
+        if cfg["lead_window_min"]:
+            # lead-lag (Ng et al.): the books moved within the window and Kalshi has not followed
+            hist = [x for x in env.get("hist", {}).get(c["ticker"], [])
+                    if x[1] is not None and x[2] is not None and now - x[0] <= timedelta(minutes=cfg["lead_window_min"])]
+            m = mid(c)
+            if not hist or m is None:
+                continue
+            d_book, d_kal = p - hist[0][1], m - hist[0][2]
+            if abs(d_book) < cfg["lead_min_move"] or d_kal * d_book > cfg["lead_catch"] * d_book * d_book:
+                continue
+            why += f"; books moved {d_book * 100:+.1f}c, Kalshi {d_kal * 100:+.1f}c"
+            for o in take_sides("book_gap", cfg, env, c, p, why):
+                if (o["side"] == "YES") == (d_book > 0):    # only in the direction of the move
+                    out.append(o)
+            continue
+        out += take_sides("book_gap", cfg, env, c, p, why)
     return out
 
 

@@ -116,6 +116,11 @@
     <h2 style="margin-top:18px">Kalshi</h2>
     {% if g.kalshi %}<div>{{ g.home }} {{ g.kalshi.home_prob|pct(1) }} · {{ g.away }} {{ g.kalshi.away_prob|pct(1) }} <span class="muted small">· volume {{ g.kalshi.volume }} · {{ g.kalshi.tickers }}</span></div>
     {% else %}<div class="muted">No open Kalshi market matched.</div>{% endif %}
+
+    <h2 style="margin-top:18px">Polymarket <span class="muted small">pricing only, never traded</span></h2>
+    {% if g.poly and g.poly.home_prob is not none %}<div>{{ g.home }} {{ g.poly.home_prob|pct(1) }} · {{ g.away }} {{ (1 - g.poly.home_prob)|pct(1) }} <span class="muted small">· moneyline mid · volume ${{ '{:,.0f}'.format(g.poly.volume or 0) }} · {{ g.poly.fetched_at|et }}</span></div>
+    {% elif g.poly %}<div class="muted">Polymarket market found, but its bid/ask spread is too wide (&gt;10¢) for a usable price.</div>
+    {% else %}<div class="muted">No open Polymarket market matched.</div>{% endif %}
   </div>
 </div>
 

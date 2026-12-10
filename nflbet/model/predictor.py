@@ -97,7 +97,7 @@ def predict(ctx, spread_model, total_model):
     open_total, kalshi_home_prob, fpi_home_prob, elo (rh, ra, hfa), injuries, starter_qbs,
     rest (home, away), weather, indoor, experts, offers [{book, market, side, point, price}]."""
     T = tuning.get()
-    WEIGHTS = {k: T[f"w_{k}"] for k in ("market", "kalshi", "espn_fpi", "elo", "experts")}
+    WEIGHTS = {k: T[f"w_{k}"] for k in ("market", "kalshi", "polymarket", "espn_fpi", "elo", "experts")}
     MOMENTUM, MOMENTUM_CAP = T["momentum"], T["momentum_cap"]
     factors = []
     mus = {}
@@ -126,6 +126,12 @@ def predict(ctx, spread_model, total_model):
     if ctx.get("kalshi_home_prob"):
         mus["kalshi"] = spread_model.margin_for_prob(ctx["kalshi_home_prob"])
         factors.append({"key": "kalshi", "name": "Kalshi market", "detail": f"home {ctx['kalshi_home_prob']:.0%}"})
+
+    # 2b. Polymarket (pricing signal only) ------------------------------------
+    if ctx.get("poly_home_prob"):
+        mus["polymarket"] = spread_model.margin_for_prob(ctx["poly_home_prob"])
+        factors.append({"key": "polymarket", "name": "Polymarket market",
+                        "detail": f"home {ctx['poly_home_prob']:.0%} (moneyline mid)"})
 
     # 3. ESPN FPI ------------------------------------------------------------
     if ctx.get("fpi_home_prob"):

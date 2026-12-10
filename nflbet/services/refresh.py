@@ -7,8 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 from .. import db
 from ..config import Config
-from ..model import predictor
-from ..sources import espn, experts, kalshi, odds_api, weather
+from ..model import predictor, tuning
+from ..sources import espn, experts, kalshi, odds_api, polymarket, weather
 from ..teams import TEAMS
 from . import context, grading
 
@@ -75,8 +75,9 @@ def store_espn_odds(g, now):
                       "VALUES(?,?,?,?,?,?,?)", (g["id"], now, book, m, side, int(price), pt))
         hp = None
         if o.get("home_ml") and o.get("away_ml"):
-            ph, pa = odds_api.american_to_prob(o["home_ml"]), odds_api.american_to_prob(o["away_ml"])
-            hp = ph / (ph + pa)
+            fair = odds_api.devig([odds_api.american_to_prob(o["home_ml"]), odds_api.american_to_prob(o["away_ml"])],
+                                  int(tuning.get()["devig_method"]))
+            hp = fair[0] if fair else None
         c.execute("INSERT INTO consensus(game_id, fetched_at, source, home_spread, total, home_prob, home_ml, "
                   "away_ml, books) VALUES(?,?,?,?,?,?,?,?,1)",
                   (g["id"], now, "espn", o.get("home_spread"), o.get("total"), hp, o.get("home_ml"), o.get("away_ml")))
@@ -123,6 +124,7 @@ def pull_espn_details():
                       "ON CONFLICT(game_id) DO UPDATE SET fpi_home_prob=excluded.fpi_home_prob, "
                       "fetched_at=excluded.fetched_at", (g["id"], now, s["fpi_home_prob"]))
             if s["injuries"]:
+                _injury_news(c, g, s["injuries"], now)
                 c.execute("DELETE FROM injuries WHERE game_id=?", (g["id"],))
                 for i in s["injuries"]:
                     c.execute("INSERT INTO injuries(game_id, team, player, position, status, detail, fetched_at) "
@@ -137,6 +139,30 @@ def pull_espn_details():
                               (g["id"], now, "ESPN", w["temp_f"], w["gust_mph"], w["precip_prob"], w["description"]))
         n += 1
     return f"{n} game summaries (FPI, injuries, weather)"
+
+
+NEWS_STATUSES = ("out", "doubtful", "questionable", "injured reserve", "suspension")
+
+
+def _injury_news(c, g, new, now):
+    """Record status changes that matter (any QB change, anyone newly out/doubtful/questionable) so the
+    maker strategy can stand aside while the market digests the news (adverse selection risk)."""
+    old = {(r["team"], r["player"]): (r["status"] or "").lower()
+           for r in c.execute("SELECT team, player, status FROM injuries WHERE game_id=?", (g["id"],))}
+    if not old:
+        return   # first pull for this game: nothing to compare against
+    notes = []
+    for i in new:
+        st = (i.get("status") or "").lower()
+        prev = old.get((i["team"], i["player"]))
+        if prev == st:
+            continue
+        qb = (i.get("position") or "").upper() == "QB"
+        if qb or any(k in st for k in NEWS_STATUSES):
+            notes.append(f"{i['team']} {i['player']} ({i.get('position')}): {prev or 'not listed'} -> {st}")
+    if notes:
+        c.execute("INSERT INTO news_events(game_id, ts, kind, note) VALUES(?,?,?,?)",
+                  (g["id"], now, "injury", "; ".join(notes)[:500]))
 
 
 # ------------------------------------------------------------------ Odds API
@@ -167,13 +193,63 @@ def pull_odds_api():
                 c.execute("INSERT INTO odds_snapshots(game_id, fetched_at, book, market, outcome, price, point) "
                           "VALUES(?,?,?,?,?,?,?)", (g["id"], now, r["book"], r["market"], r["outcome"],
                                                     r["price"], r["point"]))
-            cons = odds_api.consensus(rows)
+            T = tuning.get()
+            cons = odds_api.consensus(rows, T["sharp_weight"], int(T["devig_method"]))
             bh, ba = cons["best"].get(("h2h", "home")), cons["best"].get(("h2h", "away"))
             c.execute("INSERT INTO consensus(game_id, fetched_at, source, home_spread, total, home_prob, home_ml, "
                       "away_ml, books) VALUES(?,?,?,?,?,?,?,?,?)",
                       (g["id"], now, "odds_api", cons["home_spread"], cons["total"], cons["home_prob"],
                        bh and bh["price"], ba and ba["price"], cons["books"]))
     return f"{matched}/{len(events)} events matched; credits remaining {usage.get('remaining')}"
+
+
+def recompute_consensus():
+    """Re-derive each upcoming game's latest Odds API consensus from its stored book prices (after the
+    de-vig method or sharp-book weight changes), without spending API credits."""
+    T, n = tuning.get(), 0
+    for g in upcoming_games():
+        last = db.query_one("SELECT id, fetched_at FROM consensus WHERE game_id=? AND source='odds_api' "
+                            "ORDER BY fetched_at DESC LIMIT 1", (g["id"],))
+        if not last:
+            continue
+        rows = db.query("SELECT book, market, outcome, price, point FROM odds_snapshots WHERE game_id=? AND "
+                        "fetched_at=? AND book NOT LIKE '%(via ESPN)'", (g["id"], last["fetched_at"]))
+        if not rows:
+            continue
+        cons = odds_api.consensus(rows, T["sharp_weight"], int(T["devig_method"]))
+        db.execute("UPDATE consensus SET home_spread=?, total=?, home_prob=? WHERE id=?",
+                   (cons["home_spread"], cons["total"], cons["home_prob"], last["id"]))
+        n += 1
+    return n
+
+
+# ------------------------------------------------------------------ Polymarket (pricing only)
+def pull_polymarket():
+    now, matched, n_q = db.utcnow(), 0, 0
+    for e in polymarket.fetch_events():
+        ev = polymarket.parse_event(e)
+        a, b = ev["teams"]
+        if not (a and b):
+            continue
+        g = _match_game(b, a, ev["start"]) or _match_game(a, b, ev["start"])
+        if not g or g["status"] != "pre":
+            continue
+        matched += 1
+        ml = {q["team"]: q for q in ev["quotes"] if q["kind"] == "game"}
+        hp = None
+        if g["home"] in ml and ml[g["home"]]["mid"] is not None:
+            hp = ml[g["home"]]["mid"]
+        with db.connect() as c:
+            c.execute("DELETE FROM polymarket_quotes WHERE game_id=?", (g["id"],))
+            for q in ev["quotes"]:
+                c.execute("INSERT INTO polymarket_quotes(game_id, fetched_at, kind, team, strike, bid, ask, mid, last, "
+                          "volume, liquidity) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (g["id"], now, q["kind"], q["team"], q["strike"], q["bid"], q["ask"], q["mid"], q["last"],
+                           q["volume"], q["liquidity"]))
+                n_q += 1
+            c.execute("INSERT INTO polymarket(game_id, fetched_at, home_prob, volume, slug) VALUES(?,?,?,?,?)",
+                      (g["id"], now, hp, ev["volume"], ev["slug"]))
+    return f"{matched} games matched, {n_q} quotes (pricing only - never traded)"
 
 
 # ------------------------------------------------------------------ Kalshi
@@ -276,6 +352,7 @@ def build_context(g, ctx):
     first = db.query_one("SELECT * FROM consensus WHERE game_id=? ORDER BY fetched_at LIMIT 1", (gid,)) or {}
     info = db.query_one("SELECT * FROM espn_info WHERE game_id=?", (gid,)) or {}
     k = db.query_one("SELECT * FROM kalshi WHERE game_id=? ORDER BY fetched_at DESC LIMIT 1", (gid,)) or {}
+    pm = db.query_one("SELECT * FROM polymarket WHERE game_id=? ORDER BY fetched_at DESC LIMIT 1", (gid,)) or {}
     nv = ctx["by_espn"].get(gid)
     if nv and nv["game_id"] in ctx["pre_game"]:
         elo_t = ctx["pre_game"][nv["game_id"]]
@@ -294,6 +371,7 @@ def build_context(g, ctx):
         "open_line": predictor.to_paper(open_spread),
         "open_total": open_total,
         "kalshi_home_prob": k.get("home_prob"),
+        "poly_home_prob": pm.get("home_prob"),
         "fpi_home_prob": info.get("fpi_home_prob"),
         "elo": elo_t,
         "injuries": db.query("SELECT * FROM injuries WHERE game_id=?", (gid,)),
@@ -380,6 +458,7 @@ def refresh_all(force_odds=False, force_experts=False):
             db.set_status("The Odds API", False, "No API key set - add it on the Sources page")
         _step("ESPN details (FPI, injuries)", pull_espn_details)
         _step("Kalshi", pull_kalshi)
+        _step("Polymarket (pricing only)", pull_polymarket)
         _step("Weather (Open-Meteo)", pull_weather)
         if force_experts or _due("last_experts_pull", Config.EXPERTS_INTERVAL_MINUTES):
             _step("CBS expert picks", pull_cbs_experts)

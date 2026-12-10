@@ -134,6 +134,27 @@ CREATE TABLE IF NOT EXISTS paper_orders (
     game_id TEXT, kind TEXT, team TEXT, strike REAL, description TEXT, model_p REAL, fee_rate REAL,
     status TEXT DEFAULT 'resting', closed_at TEXT, trade_order_id INTEGER
 );
+-- Polymarket NFL quotes (market data / pricing only - never traded)
+CREATE TABLE IF NOT EXISTS polymarket (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT, fetched_at TEXT, home_prob REAL, volume REAL, slug TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_pm ON polymarket(game_id, fetched_at);
+CREATE TABLE IF NOT EXISTS polymarket_quotes (     -- latest snapshot per game (replaced on each pull)
+    game_id TEXT, fetched_at TEXT, kind TEXT, team TEXT, strike REAL,
+    bid REAL, ask REAL, mid REAL, last REAL, volume REAL, liquidity REAL
+);
+CREATE INDEX IF NOT EXISTS ix_pmq ON polymarket_quotes(game_id);
+
+-- news that should pause resting maker quotes (injury status changes, big sportsbook moves)
+CREATE TABLE IF NOT EXISTS news_events (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT, ts TEXT, kind TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS ix_news ON news_events(game_id, ts);
+
+-- calibration study: settled Kalshi NFL contracts priced at fixed horizons before kickoff
+CREATE TABLE IF NOT EXISTS calib_obs (
+    ticker TEXT, event TEXT, kind TEXT, horizon REAL, price REAL, bid REAL, ask REAL, result INTEGER,
+    kickoff TEXT, season INTEGER, PRIMARY KEY (ticker, horizon)
+);
+CREATE TABLE IF NOT EXISTS calib_events (event TEXT PRIMARY KEY, status TEXT, ts TEXT);
 """
 
 MIGRATIONS = [
@@ -142,6 +163,16 @@ MIGRATIONS = [
     ("trade_orders", "book_side", "TEXT"),
     ("trade_orders", "api_price", "REAL"),
     ("paper_positions", "strategy", "TEXT"),
+    ("kalshi_ticks", "book_p", "REAL"),        # sportsbook-only probability of YES at that moment
+    ("kalshi_ticks", "poly_p", "REAL"),        # matching Polymarket mid, if any
+    ("trade_orders", "close_mid", "REAL"),     # closing-line value: Kalshi mid (bought side) at kickoff
+    ("trade_orders", "close_book_p", "REAL"),  # sportsbook probability (bought side) at kickoff
+    ("trade_orders", "clv", "REAL"),           # close_mid - entry price  ($ per contract)
+    ("trade_orders", "clv_book", "REAL"),      # close_book_p - entry price
+    ("predictions", "ats_close", "REAL"),      # closing consensus number for the picked ATS side
+    ("predictions", "ats_clv", "REAL"),        # points of closing-line value
+    ("predictions", "total_close", "REAL"),
+    ("predictions", "total_clv", "REAL"),
 ]
 
 

@@ -75,13 +75,15 @@ function render(st) {
       <td><button class="secondary small" data-cancel="${esc(o.order_id)}" data-ticker="${esc(o.ticker)}">Cancel</button></td></tr>`).join("");
 
   // strategies summary
-  $("strat-table").innerHTML = `<tr><th>Strategy</th><th>Status</th><th class="num">Candidates now</th><th class="num">Tradeable</th><th class="num">Orders</th><th class="num">Filled</th>` +
+  $("strat-table").innerHTML = `<tr><th>Strategy</th><th>Status</th><th class="num">Candidates now</th><th class="num">Tradeable</th><th class="num">Orders</th><th class="num">Filled</th><th class="num" title="Closing-line value: Kalshi mid at kickoff minus price paid, average per contract">CLV vs Kalshi close</th><th class="num" title="Sportsbook probability at kickoff minus price paid">CLV vs books</th><th class="num">Beat close</th>` +
     (s.mode === "paper" ? `<th class="num">Open</th><th class="num">Closed</th><th class="num">P&L</th><th class="num">ROI</th>` : "") + `</tr>` +
     st.strategies.map(x => { const k = st.strategy_stats[x.id] || {}; const c = st.opportunities.filter(o => o.strategy === x.id);
       const e = st.strategy_errors[x.id];
       return `<tr><td>${esc(x.name)}</td><td>${x.enabled ? '<span class="badge good">on</span>' : '<span class="badge neutral">off</span>'}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
         <td class="num">${x.enabled ? c.length : "–"}</td><td class="num">${x.enabled ? c.filter(o => o.ok).length : "–"}</td>
-        <td class="num">${k.orders ?? 0}</td><td class="num">${k.filled ?? 0}</td>` +
+        <td class="num">${k.orders ?? 0}</td><td class="num">${k.filled ?? 0}</td>
+        <td class="num ${cls(k.clv)}">${k.clv_n ? (k.clv * 100).toFixed(1) + "¢" : "–"}</td><td class="num ${cls(k.clv_book)}">${k.clv_book != null ? (k.clv_book * 100).toFixed(1) + "¢" : "–"}</td>
+        <td class="num">${k.clv_n ? pct(k.clv_pos) + ` <span class="muted small">n=${k.clv_n}</span>` : "–"}</td>` +
         (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
   const sf = $("strat-filter"), scur = sf.value;
   const sopts = `<option value="">All</option>` + st.strategies.filter(x => x.enabled).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
@@ -95,13 +97,13 @@ function render(st) {
   renderOpps();
 
   // order log
-  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th>Error</th></tr>` +
+  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Error</th></tr>` +
     (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}</span></td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${o.count}</td>
       <td class="num">${cents(o.price)}</td><td class="num">${o.ev?.toFixed(3) ?? ""}</td>
       <td><span class="badge ${o.status === "filled" ? "good" : ["partial", "resting"].includes(o.status) ? "warn" : ["unfilled", "cancelled", "done"].includes(o.status) ? "neutral" : "bad"}">${esc(o.status)}</span></td>
-      <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
-      : `<tr><td colspan="12" class="muted">No orders yet in this mode.</td></tr>`);
+      <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="num ${cls(o.clv)}">${o.clv != null ? (o.clv * 100).toFixed(1) + "¢" : ""}</td><td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
+      : `<tr><td colspan="13" class="muted">No orders yet in this mode.</td></tr>`);
 
   // settled (paper)
   $("settled-card").style.display = st.settled.length ? "" : "none";
@@ -112,7 +114,7 @@ function render(st) {
   // forms (fill once so polling never overwrites what you're typing)
   if (!formFilled) {
     const f = $("limits-form");
-    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll"])
+    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll", "kelly_fraction", "sizing"])
       f.elements[k].value = s[k];
     for (const k of ["game", "spread", "total"]) f.elements["kind_" + k].checked = s.kinds.includes(k);
     formFilled = true;
@@ -123,7 +125,7 @@ function render(st) {
 // ---- expected-value table: every contract, sortable -------------------------------------------
 const COLS = [
   ["matchup", "Game"], ["kickoff", "Kickoff"], ["description", "Contract"], ["strategy", "Strategy"], ["side", "Buy"], ["price", "Price", 1],
-  ["p", "p", 1], ["edge", "Edge", 1], ["ev", "EV / $1", 1], ["cost", "Order", 1], ["ok", "Status"],
+  ["p", "p", 1], ["book_p", "Books", 1], ["poly_p", "Poly", 1], ["edge", "Edge", 1], ["ev", "EV / $1", 1], ["cost", "Order", 1], ["ok", "Status"],
 ];
 let sortKey = "ev", sortDir = -1;   // highest EV first
 
@@ -146,13 +148,13 @@ function renderOpps() {
     h += `<tr><td><a class="game-link" data-game="${esc(o.game_id)}">${esc(o.matchup)}</a></td><td class="muted small">${fmtTime(o.kickoff)}</td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td>
       <td class="small" title="${esc(o.why)}">${esc(SNAME[o.strategy] || o.strategy)}${o.order === "make" ? ' <span class="badge neutral">maker</span>' : ""}<br><span class="muted">${esc(o.why)}</span></td><td><b>${o.side}</b></td>
-      <td class="num">${cents(o.price)}</td><td class="num">${pct(o.p)}</td><td class="num ${cls(o.edge)}">${(o.edge * 100).toFixed(1)}¢</td>
+      <td class="num">${cents(o.price)}</td><td class="num">${pct(o.p)}</td><td class="num muted">${pct(o.book_p)}</td><td class="num muted">${pct(o.poly_p)}</td><td class="num ${cls(o.edge)}">${(o.edge * 100).toFixed(1)}¢</td>
       <td class="num ${cls(o.ev)}">${o.ev >= 0 ? "+" : ""}${o.ev.toFixed(3)}</td>
       <td class="num">${o.ok ? `${o.count} × ${cents(o.price)}<br><span class="muted small">${money(o.cost)}</span>` : ""}</td>
       <td>${o.ok ? '<span class="badge good">ready</span>' : `<span class="blocked">${esc(o.reason)}</span>`}</td>
       <td>${o.ok ? `<button class="small" data-trade="${esc(o.ticker)}" data-side="${o.side}" data-strategy="${esc(o.strategy)}" data-make="${o.order === "make" ? 1 : ""}" data-desc="${esc(o.description)}" data-cost="${o.cost}">${o.order === "make" ? "Place" : "Trade"}</button>` : ""}</td></tr>`;
   }
-  if (!rows.length) h += `<tr><td colspan="12" class="muted">No contracts match. The first scan runs at startup and then every cycle.</td></tr>`;
+  if (!rows.length) h += `<tr><td colspan="14" class="muted">No contracts match. The first scan runs at startup and then every cycle.</td></tr>`;
   $("opp-table").innerHTML = h;
   $("opp-count").textContent = `${rows.length} of ${last.opportunities.length} prices` + (rows.length > MAX ? ` (showing top ${MAX}; filter to see more)` : "");
 }
@@ -161,22 +163,24 @@ function renderOpps() {
 const ladderCharts = {};
 let openGame = null;
 
-function ladderChart(id, legendId, model, kalshi, xLabel, fmtX) {
-  const c1 = cssVar("--series-1"), c2 = cssVar("--series-2"), grid = cssVar("--grid"), text2 = cssVar("--text-secondary");
+function ladderChart(id, legendId, model, kalshi, poly, xLabel, fmtX) {
+  const c1 = cssVar("--series-1"), c2 = cssVar("--series-2"), c3 = cssVar("--series-3"), grid = cssVar("--grid"), text2 = cssVar("--text-secondary");
   $(legendId).innerHTML = `<span><span class="sw" style="background:${c1}"></span>Model</span>` +
-                          `<span><span class="sw" style="background:${c2}; height:8px; width:8px; border-radius:50%"></span>Kalshi mid price</span>`;
+                          `<span><span class="sw" style="background:${c2}; height:8px; width:8px; border-radius:50%"></span>Kalshi mid price</span>` +
+                          (poly.length ? `<span><span class="sw" style="background:${c3}; height:8px; width:8px; clip-path:polygon(50% 0,100% 100%,0 100%)"></span>Polymarket mid (pricing only)</span>` : "");
   if (ladderCharts[id]) ladderCharts[id].destroy();
   ladderCharts[id] = new Chart($(id), {
     type: "scatter",
     data: { datasets: [
       { label: "Model", data: model, showLine: true, borderColor: c1, backgroundColor: c1, borderWidth: 2, pointRadius: 0, pointHoverRadius: 0 },
       { label: "Kalshi", data: kalshi, borderColor: cssVar("--surface-1"), backgroundColor: c2, borderWidth: 2, pointRadius: 5, pointHoverRadius: 7 },
+      { label: "Polymarket", data: poly, pointStyle: "triangle", borderColor: cssVar("--surface-1"), backgroundColor: c3, borderWidth: 2, pointRadius: 6, pointHoverRadius: 8 },
     ] },
     options: {
       responsive: true, maintainAspectRatio: false, animation: false,
       plugins: { legend: { display: false },
-        tooltip: { callbacks: { label: c => c.datasetIndex === 1
-          ? ` Kalshi ${c.raw.label}: ${(c.parsed.y * 100).toFixed(1)}%`
+        tooltip: { callbacks: { label: c => c.datasetIndex >= 1
+          ? ` ${c.datasetIndex === 1 ? "Kalshi" : "Polymarket"} ${c.raw.label}: ${(c.parsed.y * 100).toFixed(1)}%`
           : ` Model at ${fmtX(c.parsed.x)}: ${(c.parsed.y * 100).toFixed(1)}%` } } },
       scales: {
         x: { type: "linear", title: { display: true, text: xLabel, color: text2 }, grid: { color: grid }, border: { display: false },
@@ -199,8 +203,8 @@ async function showGame(gid) {
     (d.fair_total ? `, fair total ${d.fair_total.toFixed(1)}` : "") +
     (d.market_home_spread !== null ? ` · books: ${d.home} ${d.market_home_spread > 0 ? "+" : ""}${d.market_home_spread}, total ${d.market_total ?? "–"}` : "");
   $("ladder-spread-title").textContent = `P(${d.home} margin > x)  (x < 0 means ${d.away} wins by less than |x|)`;
-  ladderChart("ch-ladder-s", "lg-ladder-s", d.spread_model, d.spread_kalshi, `${d.home} margin (points)`, v => (v > 0 ? "+" : "") + v);
-  ladderChart("ch-ladder-t", "lg-ladder-t", d.total_model, d.total_kalshi, "Total points", v => v);
+  ladderChart("ch-ladder-s", "lg-ladder-s", d.spread_model, d.spread_kalshi, d.spread_poly, `${d.home} margin (points)`, v => (v > 0 ? "+" : "") + v);
+  ladderChart("ch-ladder-t", "lg-ladder-t", d.total_model, d.total_kalshi, d.total_poly, "Total points", v => v);
   $("game-filter").value = gid;
   renderOpps();
   $("game-card").scrollIntoView({ behavior: "smooth", block: "start" });

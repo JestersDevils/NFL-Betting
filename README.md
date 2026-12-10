@@ -40,7 +40,8 @@ CLI:
 |---|---|
 | The Odds API | Every US book's spread, total and moneyline. Snapshots build the line history. |
 | ESPN (public API) | Schedule and scores, DraftKings open/current lines, FPI Matchup Predictor, injuries, forecast |
-| Kalshi | `KXNFLGAME` game-winner contract prices |
+| Kalshi | `KXNFLGAME` game-winner contract prices (plus the full spread/total ladders and settled-market history in the trading version) |
+| Polymarket | Moneyline, spread-ladder and total-ladder quotes for each NFL game (Gamma API). **Market data and pricing only: nothing is ever traded there.** The moneyline mid is a model signal, used only when its bid/ask spread is 10¢ or tighter. The Kalshi screens show it next to each matching contract. |
 | CBS Sports | Expert SU/ATS picks table, plus weekly picks articles |
 | NBC Sports, FOX Sports, ESPN, Yahoo, USA Today, SI | Weekly picks/prediction articles (best-effort parsing; edit `expert_sources.json`) |
 | nflverse | All results and closing lines since 1999. Used for the outcome distributions, Elo, rest days, starting QBs and backfill. |
@@ -107,7 +108,8 @@ Run it in paper and then demo mode long enough to trust it before going live.
 ## Tuning page
 
 **Model tuning** (both versions) controls the numbers behind every prediction:
-- signal weights (sportsbook, Kalshi, ESPN FPI, Elo, experts)
+- signal weights (sportsbook, Kalshi, Polymarket, ESPN FPI, Elo, experts)
+- sportsbook consensus: de-vig method and sharp-book weight
 - line-movement lean and cap
 - injury values: starting QB, other positions, doubtful/questionable, cap
 - rest days
@@ -129,6 +131,42 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 | Passive maker quotes | Rest limit orders inside the spread below fair value and pay the maker fee only when filled. Required edge widens with the contract's logit-space belief volatility; quoting pauses after jumps | Bürgi, Deng & Whelan (takers lose far more than makers); Becker (2026); Dalen, *Toward Black-Scholes for Prediction Markets* (2025) |
 | Sportsbook leads Kalshi | Use only the de-vigged sportsbook consensus (and the paper's F at the consensus line) as the leading price; buy Kalshi when it lags by more than the gap | Ng, Peng, Tao & Zhou, *Price Discovery and Trading in Modern Prediction Markets* (SSRN) |
 | Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
+
+### Closing-line value (CLV)
+
+Win/loss records take years to tell skill from luck. At a 52.4% breakeven, telling a 2.6-point edge apart from noise needs about 1,500 bets. CLV is the low-noise alternative:
+- **Kalshi trades:** for every filled buy, the app records the bought side's Kalshi mid and the sportsbook-only probability at the last scan before kickoff, minus the price paid. The Live trading screen shows this per order and per strategy: average ¢, share that beat the close, and n.
+- **Sportsbook recommendations:** Results history shows how many points better the recommended spread or total was than the closing consensus. Backfilled picks are excluded, because they were made at the close.
+
+### Calibration study
+
+On the Tuning page, **Run calibration study** downloads every settled Kalshi NFL game, spread and total contract (live and archived endpoints, back to the 2025 season). It takes each contract's mid at 168, 72, 24, 6, 2 and 0.5 hours before kickoff from hourly candlesticks. Archived markets need one request per contract, so the first run takes an hour or more in the background; later runs fetch only new games. For each horizon it fits P(YES) = logistic(a + b·logit(price)):
+- b > 1: prices squeezed toward 50¢, the favorite-longshot bias.
+- Standard errors are clustered by game.
+- Brier score and log loss are reported out of sample (2-fold cross-validation, split by game).
+- A reliability chart plots price against how often YES actually won.
+
+The Favorite-longshot and Maker strategies use the fitted curve when "Use the fitted calibration curve" is on, but **only where the fit beats raw prices out of sample**, checked first per market type, then per horizon. Otherwise they take Kalshi prices at face value, and the longshot strategy finds no edge. An in-sample bias that doesn't validate is noise. Re-running only downloads new games; downloads that failed (for example on rate limits) are retried.
+
+### Sportsbook signal
+
+- **De-vig method:** proportional, **Shin** (the default), or power. Shin's method shrinks longshots more, matching the favorite-longshot bias (Shin 1993; Štrumbelj 2014).
+- **Sharp-book weight:** Pinnacle, Circa, LowVig, BetOnline and Bookmaker count N× a retail book in the consensus. Spreads and totals use a weighted median; moneylines a weighted mean in log-odds. Pinnacle requires adding the `eu` region in Settings, which costs extra credits.
+- **Lead-lag trigger** (Sportsbook leads Kalshi strategy): optionally trade only when the sportsbook probability moved within a window and Kalshi has not followed. It uses the engine's own history of both prices, so its resolution is limited by how often odds refresh.
+- Changing the de-vig method or sharp weight re-derives the stored prices without spending Odds API credits.
+
+### Maker news pauses
+
+The Maker strategy stops quoting, and cancels resting orders:
+- within N minutes of kickoff (default 100, covering the inactives announcement about 90 minutes before);
+- for N minutes after an injury status change that matters (any QB, or anyone newly out, doubtful or questionable);
+- when the sportsbook probability for that contract jumped within that window.
+
+This follows Bartlett & O'Hara's finding that makers lose to informed order flow right after news.
+
+### Sizing
+
+On the Live trading page, choose **Fixed stake** or **Fractional Kelly on equity**: stake = fraction × (p − cost)/(1 − cost) × equity, never more than the stake per trade. A fraction λ of Kelly equals full Kelly on λ·p + (1−λ)·price (Beygelzimer, Langford & Pennock), so the fraction expresses how much you trust the model over the market.
 
 Risk overlays drawn from the same reading:
 - **Spread and volume filters.** Illiquid and tail prices are noisy (Diercks, Katz & Wright, *Kalshi and the Rise of Macro Markets*, 2026).

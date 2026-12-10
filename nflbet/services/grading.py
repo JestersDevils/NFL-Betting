@@ -38,14 +38,47 @@ def grade(p, g):
     return out
 
 
+def closing_line(game_id, kickoff):
+    """Last consensus before kickoff (Odds API preferred, else ESPN)."""
+    for src in ("odds_api", None):
+        q = "SELECT home_spread, total FROM consensus WHERE game_id=? AND fetched_at<=?"
+        args = [game_id, kickoff]
+        if src:
+            q += " AND source=?"
+            args.append(src)
+        r = db.query_one(q + " ORDER BY fetched_at DESC LIMIT 1", tuple(args))
+        if r and (r["home_spread"] is not None or r["total"] is not None):
+            return r
+    return None
+
+
+def clv(p, g):
+    """Closing-line value in points: how much better the recommended number was than the closing number.
+    +1 = we had home -3 and it closed home -4 (or over 44 that closed 45)."""
+    out = {"ats_close": None, "ats_clv": None, "total_close": None, "total_clv": None}
+    close = closing_line(g["game_id"], g["kickoff"])
+    if not close:
+        return out
+    if p["ats_pick"] and p["ats_point"] is not None and close["home_spread"] is not None:
+        side_close = close["home_spread"] if p["ats_pick"] == g["home"] else -close["home_spread"]
+        out.update(ats_close=side_close, ats_clv=p["ats_point"] - side_close)
+    if p["total_pick"] and p["total_point"] is not None and close["total"] is not None:
+        d = close["total"] - p["total_point"]
+        out.update(total_close=close["total"], total_clv=d if p["total_pick"] == "over" else -d)
+    return out
+
+
 def grade_all():
-    rows = db.query("""SELECT p.*, g.home, g.away, g.home_score, g.away_score FROM predictions p
+    rows = db.query("""SELECT p.*, g.home, g.away, g.home_score, g.away_score, g.kickoff FROM predictions p
                        JOIN games g ON g.id=p.game_id
                        WHERE g.status='post' AND g.home_score IS NOT NULL""")
     for r in rows:
         res = grade(r, r)
+        c = clv(r, r)
         db.execute("""UPDATE predictions SET locked=1, su_result=?, ats_result=?, ats_units=?, total_result=?,
-                      total_units=?, ml_units=? WHERE game_id=?""",
+                      total_units=?, ml_units=?, ats_close=?, ats_clv=?, total_close=?, total_clv=?
+                      WHERE game_id=?""",
                    (res["su_result"], res["ats_result"], res["ats_units"], res["total_result"],
-                    res["total_units"], res["ml_units"], r["game_id"]))
+                    res["total_units"], res["ml_units"], c["ats_close"], c["ats_clv"], c["total_close"],
+                    c["total_clv"], r["game_id"]))
     return f"{len(rows)} finished games graded"

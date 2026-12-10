@@ -6,7 +6,7 @@
 {% block content %}
 <div class="toolbar">
   <div><h1>Recommendations & results</h1>
-    <div class="sub">Every locked pre-kickoff prediction graded against the final score. Units: 1 unit per recommended bet; a win pays the book's φ (0.909 at −110), a loss costs 1.</div></div>
+    <div class="sub">Every locked pre-kickoff prediction graded against the final score. Units: 1 unit per recommended bet; a win pays the book's φ (0.909 at −110), a loss costs 1. Closing-line value (CLV) = how many points better our number was than the consensus at kickoff; it reveals an edge long before win/loss records do.</div></div>
   <div style="margin-left:auto">
     {% if include_backfill %}<a class="btn" href="?backfill=0">Live picks only</a>{% else %}<a class="btn" href="?backfill=1">Include backfilled weeks</a>{% endif %}
   </div>
@@ -17,6 +17,7 @@
   <div class="tile"><div class="label">Spread bets</div><div class="value">{{ rec(total.ats) }}</div><div class="note">{{ pctw(total.ats) }} · {{ units(total.ats_u) }}</div></div>
   <div class="tile"><div class="label">Total bets</div><div class="value">{{ rec(total.tot) }}</div><div class="note">{{ pctw(total.tot) }} · {{ units(total.tot_u) }}</div></div>
   <div class="tile"><div class="label">Moneyline bets</div><div class="value">{{ units(total.ml_u) }}</div><div class="note">{{ total.ml_n }} bets</div></div>
+  <div class="tile"><div class="label">Closing-line value</div><div class="value">{% if total.clv_avg is not none %}<span class="{{ 'ev-pos' if total.clv_avg > 0 }}">{{ total.clv_avg|signed(2) }} pts</span>{% else %}–{% endif %}</div><div class="note">{% if total.clv_n %}{{ total.clv_pos|pct }} beat the close · {{ total.clv_n }} live bets{% else %}needs live (non-backfill) picks{% endif %}</div></div>
   <div class="tile"><div class="label">All bets: ROI</div><div class="value">{{ total.roi|pct(1) if total.roi is not none else '–' }}</div><div class="note">{{ units(total.units) }} on {{ total.bets }} bets</div></div>
 </div>
 {% if include_backfill %}<div class="small muted" style="margin-bottom:12px">Backfilled weeks use only the closing consensus line, pre-game Elo and rest days (Kalshi, FPI, injuries, weather and expert picks weren't captured then). They are graded against closing prices. The paper's distributions are fit on 2002–present, so these weeks are partly in-sample.</div>{% endif %}
@@ -37,9 +38,9 @@
       <td>{{ r.away_score }}-{{ r.home_score }}</td>
       <td>{{ r.pick_team }} {{ (r.home_prob if r.pick_team == r.home else 1 - r.home_prob)|pct }}</td>
       <td><span class="badge {{ r.su_result }}">{{ r.su_result }}</span></td>
-      <td>{% if r.ats_pick %}{{ r.ats_pick }} {{ r.ats_point|spread }} <span class="muted small">{{ r.ats_price|odds }} · EV {{ r.ats_ev|signed(3) }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td>{% if r.ats_pick %}{{ r.ats_pick }} {{ r.ats_point|spread }} <span class="muted small">{{ r.ats_price|odds }} · EV {{ r.ats_ev|signed(3) }}{% if r.ats_clv is not none and not r.backfill %} · closed {{ r.ats_close|spread }} (CLV {{ r.ats_clv|signed(1) }}){% endif %}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
       <td>{% if r.ats_result %}<span class="badge {{ r.ats_result }}">{{ r.ats_result }}</span>{% endif %}</td>
-      <td>{% if r.total_pick %}{{ r.total_pick|upper }} {{ r.total_point|num(1) }} <span class="muted small">{{ r.total_price|odds }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+      <td>{% if r.total_pick %}{{ r.total_pick|upper }} {{ r.total_point|num(1) }} <span class="muted small">{{ r.total_price|odds }}{% if r.total_clv is not none and not r.backfill %} · closed {{ r.total_close|num(1) }} (CLV {{ r.total_clv|signed(1) }}){% endif %}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
       <td>{% if r.total_result %}<span class="badge {{ r.total_result }}">{{ r.total_result }}</span>{% endif %}</td>
       <td>{% if r.ml_pick %}{{ r.ml_pick }} {{ r.ml_price|odds }} {% if r.ml_units is not none %}<span class="badge {{ 'W' if r.ml_units > 0 else 'L' if r.ml_units < 0 else 'P' }}">{{ r.ml_units|signed(2) }}</span>{% endif %}{% else %}<span class="muted">–</span>{% endif %}</td>
       <td class="num">{{ units((r.ats_units or 0) + (r.total_units or 0) + (r.ml_units or 0)) }}</td>
