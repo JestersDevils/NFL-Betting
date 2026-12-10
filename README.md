@@ -4,7 +4,7 @@ A local Python (Flask) website that shows every NFL line and how it has moved. I
 
 ## Quick start
 
-Double-click **`run.bat`**, or run `run.bat trading` for the version 2 trading screen. It creates the virtual environment if needed, installs requirements, creates `.env` from the template if it's missing, starts the server and opens your browser.
+Double-click **`run.bat`** for the analysis site, or **`run_trading.bat`** for the version 2 trading screen. It creates the virtual environment if needed, installs requirements, creates `.env` from the template if it's missing, starts the server and opens your browser.
 
 Or manually:
 
@@ -57,6 +57,8 @@ All betting calculations follow [Dmochowski, J. P. (2023). *A statistical theory
 Results are graded in units. A 1-unit bet wins φ or loses 1.
 
 ## Version 2: Kalshi trading (`run_trading.py`)
+
+Double-click **`run_trading.bat`**, or run:
 
 ```powershell
 .venv\Scripts\python run_trading.py      # http://127.0.0.1:5001/trading
