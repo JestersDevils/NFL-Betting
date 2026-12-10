@@ -1,6 +1,7 @@
 import json
 import threading
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
@@ -18,7 +19,8 @@ POST_WEEKS = {1: "Wild Card", 2: "Divisional", 3: "Conference Champ.", 4: "Pro B
 
 # ------------------------------------------------------------------ filters
 def register_filters(app):
-    app.secret_key = "nflbet-local"
+    from .security import init_security
+    init_security(app)
 
     def missing(x):
         return not isinstance(x, (int, float))
@@ -244,13 +246,139 @@ def do_refresh():
     return redirect(request.referrer or url_for("main.index"))
 
 
+# ------------------------------------------------------------------ settings
+KEY_DIR = Path.home() / ".nflbet"   # private keys live outside the project (never committed)
+ENVS = {"live": "LIVE", "demo": "DEMO"}
+
+
+def _kalshi_status(env):
+    tag = ENVS[env]
+    key_id = getattr(Config, f"KALSHI_{tag}_KEY_ID", "")
+    path = getattr(Config, f"KALSHI_{tag}_PRIVATE_KEY_PATH", "")
+    return {"env": env, "key_id": key_id, "key_id_masked": (key_id[:4] + "…" + key_id[-4:]) if len(key_id) > 8 else key_id,
+            "path": path, "pem_ok": bool(path) and Path(path).exists()}
+
+
+@bp.route("/settings")
+def settings():
+    from flask import current_app
+    trading = current_app.config.get("TRADING_ENABLED")
+    mode = None
+    if trading:
+        from ..trading.engine import ENGINE
+        mode = ENGINE.settings()
+    return render_template("settings.html", odds_tail=Config.ODDS_API_KEY[-4:] if Config.ODDS_API_KEY else None,
+                           usage=db.get_meta("odds_api_usage") or {}, kalshi=[_kalshi_status(e) for e in ENVS],
+                           trading=trading, tmode=mode, allow_live=Config.KALSHI_ALLOW_LIVE, cfg=Config,
+                           key_dir=str(KEY_DIR))
+
+
 @bp.post("/settings/odds-key")
 def set_key():
     key = request.form.get("key", "").strip()
     if key:
         Config.set_odds_key(key)
         flash("Odds API key saved to .env.")
-    return redirect(url_for("main.sources"))
+    for name in ("ODDS_API_REGIONS", "ODDS_API_INTERVAL_MINUTES"):
+        v = request.form.get(name, "").strip()
+        if v:
+            if name.endswith("MINUTES"):
+                v = str(max(30, int(v)))
+            Config.set_env(name, v if name == "ODDS_API_REGIONS" else int(v))
+    return redirect(request.referrer or url_for("main.settings"))
+
+
+def _drop_client(env):
+    try:
+        from ..trading.engine import ENGINE
+        ENGINE._client.pop(env, None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@bp.post("/settings/kalshi/<env>")
+def set_kalshi(env):
+    from cryptography.hazmat.primitives import serialization
+    if env not in ENVS:
+        abort(404)
+    tag = ENVS[env]
+    key_id = request.form.get("key_id", "").strip()
+    pem = request.form.get("pem_text", "").strip().encode()
+    f = request.files.get("pem_file")
+    if f and f.filename:
+        pem = f.read().strip()
+    if pem:
+        try:
+            serialization.load_pem_private_key(pem, password=None)
+        except Exception as e:  # noqa: BLE001
+            flash(f"Private key not saved: it isn't a valid unencrypted PEM private key ({type(e).__name__}).")
+            return redirect(url_for("main.settings"))
+        KEY_DIR.mkdir(exist_ok=True)
+        path = KEY_DIR / f"kalshi_{env}.pem"
+        path.write_bytes(pem + b"\n")
+        Config.set_env(f"KALSHI_{tag}_PRIVATE_KEY_PATH", str(path))
+    if key_id:
+        Config.set_env(f"KALSHI_{tag}_KEY_ID", key_id)
+    _drop_client(env)
+    flash(f"Kalshi {env} credentials saved." if (pem or key_id) else "Nothing to save.")
+    return redirect(url_for("main.settings"))
+
+
+@bp.post("/settings/kalshi/<env>/test")
+def test_kalshi(env):
+    from ..trading.client import KalshiClient
+    if env not in ENVS:
+        abort(404)
+    st = _kalshi_status(env)
+    try:
+        bal = KalshiClient(env, st["key_id"], st["path"]).balance()
+        cash = bal.get("balance_dollars") or (bal.get("balance", 0) / 100)
+        flash(f"Kalshi {env}: connected. Available balance ${float(cash):,.2f}.")
+    except Exception as e:  # noqa: BLE001
+        flash(f"Kalshi {env}: connection failed - {e}")
+    return redirect(url_for("main.settings"))
+
+
+@bp.post("/settings/kalshi/<env>/clear")
+def clear_kalshi(env):
+    if env not in ENVS:
+        abort(404)
+    tag = ENVS[env]
+    path = getattr(Config, f"KALSHI_{tag}_PRIVATE_KEY_PATH", "")
+    if path and Path(path).exists() and Path(path).parent == KEY_DIR:
+        Path(path).unlink()
+    Config.set_env(f"KALSHI_{tag}_KEY_ID", "")
+    Config.set_env(f"KALSHI_{tag}_PRIVATE_KEY_PATH", "")
+    if env == "live":
+        Config.set_env("KALSHI_ALLOW_LIVE", False)
+    _drop_client(env)
+    flash(f"Kalshi {env} credentials removed.")
+    return redirect(url_for("main.settings"))
+
+
+@bp.post("/settings/mode")
+def set_trading_mode():
+    from flask import current_app
+    if not current_app.config.get("TRADING_ENABLED"):
+        flash("Trading mode can only be changed in the trading version (run_trading.bat).")
+        return redirect(url_for("main.settings"))
+    from ..trading.engine import ENGINE
+    mode = request.form.get("mode", "paper")
+    confirm = request.form.get("confirm", "")
+    try:
+        if mode == "live":
+            if confirm.strip() != "LIVE":
+                raise ValueError("type LIVE to confirm real-money trading")
+            Config.set_env("KALSHI_ALLOW_LIVE", True)
+        ENGINE.set_mode(mode, confirm)
+        if mode != "live":
+            Config.set_env("KALSHI_ALLOW_LIVE", False)
+        flash(f"Trading mode: {mode.upper()}. Auto-trading is OFF until you turn it on in Live trading.")
+    except Exception as e:  # noqa: BLE001
+        if mode == "live":
+            Config.set_env("KALSHI_ALLOW_LIVE", False)
+        flash(f"Mode not changed: {e}")
+    return redirect(url_for("main.settings"))
 
 
 @bp.post("/game/<gid>/expert")

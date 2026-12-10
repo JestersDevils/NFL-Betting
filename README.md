@@ -14,7 +14,7 @@ python -m venv .venv
 .venv\Scripts\python run.py
 ```
 
-Open http://127.0.0.1:5000. Then open **Sources & settings** and paste your Odds API key. The key is saved to `.env`, and you can also put it there yourself (see `.env.example`).
+Open http://127.0.0.1:5000. Then open **Settings** and paste your Odds API key. The key is saved to `.env`, and you can also put it there yourself (see `.env.example`).
 
 On first launch the app pulls this week's games and backfills prior weeks in the background, which takes about a minute. After that a scheduler refreshes every source on its own interval.
 
@@ -31,7 +31,8 @@ CLI:
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
 - **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
-- **Sources & settings**: Odds API key and credits, the status of each source, a manual refresh, and the expert articles found.
+- **Sources**: the status of each source, a manual refresh, and the expert articles found.
+- **Settings**: Odds API key and credits, Kalshi live and demo credentials (with a connection test), and the trading mode (Paper / Demo / Live) in the trading version.
 
 ## Data sources
 
@@ -79,7 +80,7 @@ Buying at price c with fee f pays $1 if the contract wins. That means φ = (1 �
 - **Demo**: Kalshi's demo exchange with fake money. Needs keys from demo.kalshi.co.
 - **Live**: real money. It needs live keys, `KALSHI_ALLOW_LIVE=1` in `.env`, and typing `LIVE` in the mode form. Auto-trading switches off on every mode change.
 
-**Setup for demo or live.** Create an API key on Kalshi and save the private key as a `.pem` file *outside* this folder. Then set `KALSHI_DEMO_KEY_ID` / `KALSHI_DEMO_PRIVATE_KEY_PATH` (or the `LIVE` pair) in `.env` and restart.
+**Setup for demo or live.** Create an API key on Kalshi, then open **Settings**. Paste the key ID and upload or paste the private key. The key is checked, then saved to `~/.nflbet/` outside the project (never committed), and its path goes in `.env`. Click **Test connection** to see your balance. To go live, choose **Live** under Trading mode and type `LIVE`; the app verifies the credentials with Kalshi before switching.
 
 **Limits checked on every order** (all editable on the screen):
 - stake per trade, max $ per game, max positions per game, max total exposure
@@ -90,11 +91,21 @@ Buying at price c with fee f pays $1 if the contract wins. That means φ = (1 �
 - model inputs must have refreshed recently
 - no stacking more on a contract you already hold
 
+On the **Live trading** screen:
+
+- **Expected value: every contract**: each Kalshi price with its model probability, edge and EV. Click any column to sort (EV high → low by default), and filter by game or market.
+- **Click a game** to chart it: the model's P(home margin > x) and P(total > x) curves plotted against every Kalshi contract's mid price. Dots below the line are cheap YES; dots above are cheap NO. The link `/trading#game=<id>` opens a game directly.
+- **Close all positions**: turns auto-trading off, cancels resting orders, and exits every position. In demo/live this uses reduce-only immediate-or-cancel orders, accepting at most `close_slippage` (default 5¢) worse than the best bid/ask, and reports anything that couldn't fill. Each position also has its own **Close** button.
+
 Orders are immediate-or-cancel limit orders at the displayed price, sent through Kalshi's V2 order endpoint. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
 
 The taker fee is estimated as `ceil(0.07 × contracts × P × (1−P))` to the cent (`KALSHI_TAKER_FEE_RATE`). That's Kalshi's published quadratic schedule for these series; check it against Kalshi's current fee page. For demo and live fills, the fees Kalshi reports are recorded in the order log.
 
 Run it in paper and then demo mode long enough to trust it before going live.
+
+## Security
+
+The app only answers on localhost. Every form and button sends a per-session CSRF token, so other websites open in your browser can't trigger trades or settings changes. The session secret is generated per install in `data/`.
 
 ## Caveats
 

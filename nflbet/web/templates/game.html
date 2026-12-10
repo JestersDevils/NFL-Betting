@@ -126,11 +126,12 @@
     {% for e in experts %}<tr><td>{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener">{{ e.source }}</a>{% else %}{{ e.source }}{% endif %}</td>
       <td>{{ e.expert }}</td><td>{{ e.pick_type|upper }}</td><td><b>{{ e.pick_team }}</b> {% if e.line is not none %}{{ e.line|spread }}{% endif %}</td>
       <td class="wrap small muted">{{ e.snippet or '' }}</td>
-      <td><form method="post" action="{{ url_for('main.del_expert', pid=e.id) }}"><button class="secondary small" title="Remove">✕</button></form></td></tr>{% endfor %}
+      <td><form method="post" action="{{ url_for('main.del_expert', pid=e.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary small" title="Remove">✕</button></form></td></tr>{% endfor %}
   </table>
   {% else %}<div class="muted">No expert picks captured for this game yet.</div>{% endif %}
   <h2 style="margin-top:14px">Add a pick manually</h2>
   <form class="inline" method="post" action="{{ url_for('main.add_expert', gid=g.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input name="source" placeholder="Source (e.g. NBC Sports)" required>
     <input name="expert" placeholder="Expert name" required>
     <select name="pick_team"><option value="{{ g.away }}">{{ g.away }}</option><option value="{{ g.home }}">{{ g.home }}</option></select>

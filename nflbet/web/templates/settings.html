@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Settings · NFL Lines Lab{% endblock %}
+{% block content %}
+<style>
+  .form-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:10px 14px; }
+  .form-grid label, .stack label { display:flex; flex-direction:column; font-size:12px; color:var(--text-secondary); gap:3px; }
+  .stack { display:flex; flex-direction:column; gap:10px; }
+  textarea { font: 12px/1.3 ui-monospace, Consolas, monospace; padding:6px 8px; border:1px solid var(--border); border-radius:6px;
+             background:var(--surface-1); color:var(--text-primary); min-height:90px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .mode-opt { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+  .mode-opt.current { border:2px solid var(--accent); }
+  .mode-opt.live.current { border-color: var(--bad); background: var(--bad-bg); }
+  button.danger { background: var(--bad); }
+</style>
+<h1>Settings</h1>
+<div class="sub">Keys are saved to the local <code>.env</code> file. Private keys go to <code>{{ key_dir }}</code>, outside the project, so they're never committed to git. Saved secrets are never shown again; only masked hints are.</div>
+
+{% if trading %}
+<div class="card">
+  <h2>Trading mode</h2>
+  <form method="post" action="{{ url_for('main.set_trading_mode') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="mode-opt {{ 'current' if tmode.mode == 'paper' }}" style="flex-direction:row; color:var(--text-primary)">
+      <input type="radio" name="mode" value="paper" {{ 'checked' if tmode.mode == 'paper' }}>
+      <span><b>Paper</b><br><span class="muted small">Simulated fills at displayed prices. Nothing is sent to Kalshi.</span></span></label>
+    <label class="mode-opt {{ 'current' if tmode.mode == 'demo' }}" style="flex-direction:row; color:var(--text-primary)">
+      <input type="radio" name="mode" value="demo" {{ 'checked' if tmode.mode == 'demo' }} {{ 'disabled' if not kalshi[1].key_id or not kalshi[1].pem_ok }}>
+      <span><b>Demo</b><br><span class="muted small">Kalshi's demo exchange with fake money. {% if not kalshi[1].key_id or not kalshi[1].pem_ok %}Add demo credentials below first.{% endif %}</span></span></label>
+    <label class="mode-opt live {{ 'current' if tmode.mode == 'live' }}" style="flex-direction:row; color:var(--text-primary)">
+      <input type="radio" name="mode" value="live" {{ 'checked' if tmode.mode == 'live' }} {{ 'disabled' if not kalshi[0].key_id or not kalshi[0].pem_ok }}>
+      <span><b style="color:var(--bad)">Live: real money</b><br><span class="muted small">Orders are placed on your Kalshi account, within the limits set on the Live trading page.
+        {% if not kalshi[0].key_id or not kalshi[0].pem_ok %}Add live credentials below first.{% endif %}</span></span></label>
+    <div class="row"><input name="confirm" placeholder="Type LIVE to confirm live mode" style="width:260px" autocomplete="off">
+      <button type="submit">Save trading mode</button></div>
+    <div class="small muted">Current: <b>{{ tmode.mode|upper }}</b> · auto-trading {{ 'ON' if tmode.auto else 'OFF' }}. Changing mode always turns auto-trading off; turn it back on in <a href="{{ url_for('trading.page') }}">Live trading</a>.
+      Switching to Live checks your credentials against Kalshi first.</div>
+  </form>
+</div>
+{% else %}
+<div class="card"><h2>Trading mode</h2><div class="muted">Trading runs in the trading version only: start <code>run_trading.bat</code> and open Settings there. You can still save Kalshi credentials below.</div></div>
+{% endif %}
+
+<div class="grid cols-2">
+{% for k in kalshi %}
+  <div class="card">
+    <h2>Kalshi {{ 'LIVE' if k.env == 'live' else 'demo' }} credentials</h2>
+    <div class="small" style="margin-bottom:10px">
+      {% if k.key_id and k.pem_ok %}<span class="badge good">Saved</span> key ID {{ k.key_id_masked }}, private key on file
+      {% elif k.key_id or k.path %}<span class="badge warn">Incomplete</span> {{ 'key ID saved' if k.key_id else 'no key ID' }} · {{ 'private key on file' if k.pem_ok else 'no private key' }}
+      {% else %}<span class="badge neutral">Not set</span>{% endif %}
+    </div>
+    <form method="post" action="{{ url_for('main.set_kalshi', env=k.env) }}" enctype="multipart/form-data" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>API key ID<input name="key_id" placeholder="{{ 'Leave blank to keep current' if k.key_id else 'e.g. a952bcbe-ec3b-4b5b-…' }}" autocomplete="off"></label>
+      <label>Private key: upload the .pem file Kalshi gave you<input type="file" name="pem_file" accept=".pem,.key,.txt"></label>
+      <label>…or paste it<textarea name="pem_text" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;…&#10;-----END RSA PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea></label>
+      <div class="row"><button type="submit">Save</button></div>
+    </form>
+    <div class="row" style="margin-top:10px">
+      <form method="post" action="{{ url_for('main.test_kalshi', env=k.env) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" {{ 'disabled' if not (k.key_id and k.pem_ok) }}>Test connection</button></form>
+      <form method="post" action="{{ url_for('main.clear_kalshi', env=k.env) }}" onsubmit="return confirm('Remove the saved Kalshi {{ k.env }} credentials?')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" {{ 'disabled' if not (k.key_id or k.path) }}>Remove</button></form>
+    </div>
+    <p class="small muted">Create keys at {% if k.env == 'live' %}<a href="https://kalshi.com/account/profile" target="_blank" rel="noopener">kalshi.com → Account → API keys</a>{% else %}<a href="https://demo.kalshi.co" target="_blank" rel="noopener">demo.kalshi.co</a> (separate account and keys){% endif %}.
+      Kalshi shows the private key only once when you create the key.</p>
+  </div>
+{% endfor %}
+</div>
+
+<div class="card">
+  <h2>The Odds API</h2>
+  <div class="small" style="margin-bottom:10px">{% if odds_tail %}<span class="badge good">Saved</span> key …{{ odds_tail }}{% if usage.remaining %} · credits remaining <b>{{ usage.remaining }}</b>, used {{ usage.used }}{% endif %}{% else %}<span class="badge neutral">Not set</span> Get a key at <a href="https://the-odds-api.com" target="_blank" rel="noopener">the-odds-api.com</a>.{% endif %}</div>
+  <form method="post" action="{{ url_for('main.set_key') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>API key<input name="key" type="password" placeholder="{{ 'Leave blank to keep current' if odds_tail else 'Paste key' }}" autocomplete="off"></label>
+    <label>Regions (us, us2, uk, eu, au)<input name="ODDS_API_REGIONS" value="{{ cfg.ODDS_API_REGIONS }}"></label>
+    <label>Pull odds every (minutes)<input name="ODDS_API_INTERVAL_MINUTES" type="number" min="30" value="{{ cfg.ODDS_API_INTERVAL_MINUTES }}"></label>
+    <div style="align-self:end"><button type="submit">Save</button></div>
+  </form>
+  <p class="small muted">Each pull costs (3 markets × regions) credits. The free plan has 500 per month; one region every 360 min uses about 360.</p>
+</div>
+{% endblock %}

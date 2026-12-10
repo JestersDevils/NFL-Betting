@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}NFL Lines & Predictions{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
@@ -12,13 +13,14 @@
   <nav>
     <a href="{{ url_for('main.index') }}" class="{{ 'active' if request.endpoint in ('main.index','main.game') }}">This week</a>
     <a href="{{ url_for('main.history') }}" class="{{ 'active' if request.endpoint == 'main.history' }}">Results history</a>
-    <a href="{{ url_for('main.sources') }}" class="{{ 'active' if request.endpoint == 'main.sources' }}">Sources & settings</a>
+    <a href="{{ url_for('main.sources') }}" class="{{ 'active' if request.endpoint == 'main.sources' }}">Sources</a>
+    <a href="{{ url_for('main.settings') }}" class="{{ 'active' if request.endpoint == 'main.settings' }}">Settings</a>
     {% if trading_enabled %}<a href="{{ url_for('trading.page') }}" class="{{ 'active' if request.endpoint == 'trading.page' }}">Live trading</a>{% endif %}
   </nav>
   <div class="right">
-    {% if not has_key %}<a class="badge warn" href="{{ url_for('main.sources') }}">Add Odds API key</a>{% endif %}
+    {% if not has_key %}<a class="badge warn" href="{{ url_for('main.settings') }}">Add Odds API key</a>{% endif %}
     <span>{% if refresh_running %}Refreshing…{% elif last_refresh %}Updated {{ last_refresh|et('%b %d %I:%M %p ET') }}{% else %}Not refreshed yet{% endif %}</span>
-    <form method="post" action="{{ url_for('main.do_refresh') }}"><button class="secondary" type="submit">Refresh</button></form>
+    <form method="post" action="{{ url_for('main.do_refresh') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" type="submit">Refresh</button></form>
   </div>
 </div></header>
 <main>

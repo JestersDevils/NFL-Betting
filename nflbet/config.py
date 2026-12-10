@@ -43,13 +43,21 @@ class Config:
     ELO_START_SEASON = 2012
 
     @classmethod
-    def set_odds_key(cls, key: str):
-        """Persist the Odds API key to .env and apply it to the running app."""
+    def set_env(cls, name: str, value):
+        """Persist a setting to .env and apply it to the running app."""
         from dotenv import set_key
 
-        key = key.strip()
         if not ENV_PATH.exists():
             ENV_PATH.write_text("")
-        set_key(str(ENV_PATH), "ODDS_API_KEY", key)
-        os.environ["ODDS_API_KEY"] = key
-        cls.ODDS_API_KEY = key
+        if isinstance(value, bool):
+            text, value = ("1" if value else "0"), value
+        else:
+            value = str(value).strip()
+            text = value
+        set_key(str(ENV_PATH), name, text, quote_mode="never")
+        os.environ[name] = text
+        setattr(cls, name, value)
+
+    @classmethod
+    def set_odds_key(cls, key: str):
+        cls.set_env("ODDS_API_KEY", key)

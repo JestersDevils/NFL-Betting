@@ -100,7 +100,7 @@ class KalshiClient:
 
     # ---------------------------------------------------------------- orders (V2)
     def create_order(self, ticker, book_side, count, yes_price, time_in_force="immediate_or_cancel",
-                     client_order_id=None):
+                     client_order_id=None, reduce_only=False):
         """book_side 'bid' = buy YES at yes_price; 'ask' = sell YES at yes_price (= buy NO at 1 - yes_price)."""
         body = {
             "ticker": ticker,
@@ -111,6 +111,8 @@ class KalshiClient:
             "self_trade_prevention_type": "taker_at_cross",
             "client_order_id": client_order_id or f"nflbet-{uuid.uuid4().hex[:24]}",
         }
+        if reduce_only:  # closing orders can only shrink a position (Kalshi requires IOC with this)
+            body["reduce_only"] = True
         return self._req("POST", "/portfolio/events/orders", body=body), body["client_order_id"]
 
     def cancel_order(self, order_id, ticker):

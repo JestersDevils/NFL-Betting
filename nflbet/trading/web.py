@@ -34,16 +34,6 @@ def settings():
     return redirect(url_for("trading.page"))
 
 
-@bp.post("/trading/mode")
-def mode():
-    try:
-        ENGINE.set_mode(request.form.get("mode", "paper"), request.form.get("confirm", ""))
-        flash(f"Mode set to {request.form.get('mode', 'paper').upper()}. Auto-trading is OFF until you turn it on.")
-    except Exception as e:  # noqa: BLE001
-        flash(f"Mode not changed: {e}")
-    return redirect(url_for("trading.page"))
-
-
 @bp.post("/trading/auto")
 def auto():
     try:
@@ -86,3 +76,28 @@ def cancel():
         return jsonify({"ok": True})
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@bp.post("/trading/close-all")
+def close_all():
+    try:
+        return jsonify({"ok": True, **ENGINE.close_all()})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@bp.post("/trading/close")
+def close_one():
+    data = request.get_json(force=True)
+    try:
+        return jsonify({"ok": True, "order": ENGINE.close_one(data["ticker"], data["side"])})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@bp.route("/api/trading/game/<gid>")
+def game_ladder(gid):
+    try:
+        return jsonify(ENGINE.game_ladder(gid))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404

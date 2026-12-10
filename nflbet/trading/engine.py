@@ -44,6 +44,7 @@ DEFAULTS = {
     "max_stale_min": 180,      # model inputs must have refreshed within this window
     "kinds": ["game", "spread", "total"],
     "paper_bankroll": 1000.0,
+    "close_slippage": 0.05,    # close-all: accept fills down to (bid - this) / up to (ask + this)
 }
 MODES = ("paper", "demo", "live")
 
@@ -53,6 +54,7 @@ class Engine:
         self.lock = threading.RLock()
         self.opps = []
         self.contracts = {}
+        self.models = {}
         self.last_cycle = None
         self.last_error = None
         self._client = {}
@@ -72,7 +74,7 @@ class Engine:
     def update_limits(self, form):
         s = self.settings()
         for k in ("stake", "max_per_game", "max_total", "daily_loss_limit", "min_ev", "min_edge", "min_price",
-                  "max_price", "paper_bankroll"):
+                  "max_price", "paper_bankroll", "close_slippage"):
             if form.get(k) not in (None, ""):
                 s[k] = max(0.0, float(form[k]))
         for k in ("cutoff_min", "max_stale_min", "max_positions_per_game"):
@@ -145,6 +147,7 @@ class Engine:
         opps.sort(key=lambda o: -o["ev"])
         with self.lock:
             self.opps, self.contracts = opps, contracts
+            self.models = {gid: (models[gid], games[gid]) for gid in models}
         return opps
 
     @staticmethod
@@ -164,7 +167,7 @@ class Engine:
         if s["mode"] == "paper":
             rows = db.query("SELECT * FROM paper_positions WHERE settled=0")
             realized = db.query_one("SELECT COALESCE(SUM(payout - cost - fees), 0) AS r FROM paper_positions "
-                                    "WHERE settled=1")["r"]
+                                    "WHERE settled!=0")["r"]
             positions, exposure, value = [], 0.0, 0.0
             for r in rows:
                 mark = self._mark(r["ticker"], r["side"])
@@ -334,7 +337,7 @@ class Engine:
 
     @staticmethod
     def _settle(p, payout):
-        db.execute("UPDATE paper_positions SET settled=1, payout=?, settled_at=? WHERE id=?",
+        db.execute("UPDATE paper_positions SET settled=id, payout=?, settled_at=? WHERE id=?",
                    (payout, db.utcnow(), p["id"]))
 
     # ---------------------------------------------------------------- cycle
@@ -383,6 +386,122 @@ class Engine:
         finally:
             self.lock.release()
 
+    # ---------------------------------------------------------------- closing positions
+    def close_position(self, pos, source="close"):
+        """Exit one position at the touch (paper) or with an IOC reduce-only order (demo/live) priced at most
+        `close_slippage` worse than the current best bid/ask. Returns the logged order record."""
+        s = self.settings()
+        c = self.contracts.get(pos["ticker"])
+        count = int(round(float(pos["count"])))
+        rec = {"ts": db.utcnow(), "mode": s["mode"], "source": source, "game_id": pos.get("game_id"),
+               "ticker": pos["ticker"], "kind": c["kind"] if c else None,
+               "description": f"CLOSE {pos.get('description') or pos['ticker']}", "side": pos["side"],
+               "count": count, "model_p": None, "ev": None}
+        bid, ask = (c or {}).get("yes_bid"), (c or {}).get("yes_ask")
+        if s["mode"] == "paper":
+            price = bid if pos["side"] == "YES" else (1 - ask if ask else None)
+            if not price:
+                rec.update(price=None, status="rejected", error="no bid to sell into")
+            else:
+                fee = markets.fee(count, price, Config.KALSHI_TAKER_FEE_RATE)
+                db.execute("UPDATE paper_positions SET settled=id, payout=?, settled_at=? WHERE id=?",
+                           (count * price - fee, db.utcnow(), pos["id"]))
+                rec.update(price=price, status="filled", fill_count=count, avg_price=price, fees=fee,
+                           client_order_id=f"paper-{uuid.uuid4().hex[:12]}")
+        else:
+            slip = s["close_slippage"]
+            if pos["side"] == "YES":   # sell YES into the bid
+                ref, book_side = bid, "ask"
+                limit = max(0.01, round((bid or 0) - slip, 2))
+                shown = limit
+            else:                      # buy YES back to close a NO position
+                ref, book_side = ask, "bid"
+                limit = min(0.99, round((ask or 1) + slip, 2))
+                shown = 1 - limit
+            if not ref:
+                rec.update(price=None, status="rejected", error="no price to close against")
+            else:
+                rec["price"] = shown
+                try:
+                    resp, coid = self.client().create_order(pos["ticker"], book_side, count, limit, reduce_only=True)
+                    filled = float(resp.get("fill_count") or 0)
+                    rec.update(order_id=resp.get("order_id"), client_order_id=coid, fill_count=filled,
+                               fees=float(resp.get("average_fee_paid") or 0) * filled,
+                               status="filled" if filled >= count else "partial" if filled > 0 else "unfilled")
+                except KalshiError as e:
+                    rec.update(status="unknown" if e.status >= 500 or e.status == 408 else "rejected", error=str(e))
+                except Exception as e:  # noqa: BLE001
+                    rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
+        cols = ",".join(rec)
+        db.execute(f"INSERT INTO trade_orders({cols}) VALUES({','.join('?' * len(rec))})", tuple(rec.values()))
+        return rec
+
+    def close_one(self, ticker, side):
+        with self.lock:
+            self.scan()
+            pos = next((p for p in self.portfolio()["positions"] if p["ticker"] == ticker and p["side"] == side), None)
+            if not pos:
+                raise ValueError("position not found")
+            return self.close_position(pos)
+
+    def close_all(self):
+        """Turn auto-trading off, cancel resting orders, then exit every open position."""
+        with self.lock:
+            self.save_settings(auto=False, halt_reason="close-all requested")
+            cancelled = 0
+            if self.settings()["mode"] != "paper":
+                cl = self.client()
+                for o in cl.orders("resting"):
+                    try:
+                        cl.cancel_order(o["order_id"], o["ticker"])
+                        cancelled += 1
+                    except KalshiError as e:
+                        log.warning("cancel failed: %s", e)
+            self.scan()
+            results = [self.close_position(p, "close-all") for p in self.portfolio()["positions"]]
+            return {"cancelled": cancelled, "results": results,
+                    "closed": sum(1 for r in results if r["status"] == "filled"),
+                    "problems": [r for r in results if r["status"] != "filled"]}
+
+    # ---------------------------------------------------------------- per-game chart data
+    def game_ladder(self, gid):
+        """Model vs Kalshi probabilities for a game: P(home margin > x) and P(total > x)."""
+        if gid not in self.models:
+            raise ValueError("no model for this game - run a scan")
+        res, g = self.models[gid]
+        F, Ft = res["F"], res.get("Ft")
+
+        def mid(c):
+            if c["yes_bid"] and c["yes_ask"]:
+                return (c["yes_bid"] + c["yes_ask"]) / 2
+            return c["yes_bid"] or c["yes_ask"]
+
+        spread_k, total_k = [], []
+        for c in self.contracts.values():
+            if c.get("game_id") != gid or mid(c) is None:
+                continue
+            m = mid(c)
+            if c["kind"] == "game":
+                spread_k.append({"x": 0, "y": m if c["team"] == g["home"] else 1 - m, "label": f"{c['team']} to win"})
+            elif c["kind"] == "spread":
+                if c["team"] == g["home"]:
+                    spread_k.append({"x": c["strike"], "y": m, "label": f"{c['team']} by {c['strike'] + .5:g}+"})
+                else:
+                    spread_k.append({"x": -c["strike"], "y": 1 - m, "label": f"{c['team']} by {c['strike'] + .5:g}+"})
+            else:
+                total_k.append({"x": c["strike"], "y": m, "label": f"over {c['strike']:g}"})
+        xs = [x / 2 for x in range(-80, 81)]
+        txs = [x / 2 for x in range(30, 161)]
+        return {
+            "home": g["home"], "away": g["away"], "matchup": f"{g['away']} @ {g['home']}", "kickoff": g["kickoff"],
+            "median_margin": res["median_margin"], "fair_total": res.get("fair_total"),
+            "market_home_spread": res.get("market_home_spread"), "market_total": res.get("market_total"),
+            "spread_model": [{"x": x, "y": 1 - F(x)} for x in xs],
+            "spread_kalshi": sorted(spread_k, key=lambda p: p["x"]),
+            "total_model": [{"x": x, "y": 1 - Ft(x)} for x in txs] if Ft else [],
+            "total_kalshi": sorted(total_k, key=lambda p: p["x"]),
+        }
+
     def kill(self):
         self.save_settings(auto=False, killed=True, halt_reason="kill switch")
         cancelled = 0
@@ -418,7 +537,7 @@ class Engine:
         start = self.day_start_equity(s["mode"])
         opps = []
         pending = {}
-        for o in self.opps[:150]:
+        for o in self.opps:
             ok, reason, count, cost = self.check(o, s, port, pending)
             opps.append({**o, "ok": ok, "reason": reason, "count": count, "cost": cost})
         model_p = {(o["ticker"], o["side"]): o for o in self.opps}
@@ -440,7 +559,7 @@ class Engine:
             "orders": db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT 50", (s["mode"],)),
             "equity": db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 2000",
                                (s["mode"],))[::-1],
-            "settled": db.query("SELECT * FROM paper_positions WHERE settled=1 ORDER BY settled_at DESC LIMIT 30")
+            "settled": db.query("SELECT * FROM paper_positions WHERE settled!=0 ORDER BY settled_at DESC LIMIT 30")
             if s["mode"] == "paper" else [],
             "last_cycle": self.last_cycle, "error": err, "last_refresh": db.get_meta("last_refresh"),
         }

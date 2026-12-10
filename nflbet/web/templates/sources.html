@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Sources & settings · NFL Lines Lab{% endblock %}
+{% block title %}Sources · NFL Lines Lab{% endblock %}
 {% block content %}
-<h1>Sources & settings</h1>
+<h1>Sources</h1>
 <div class="sub">Each source is fetched independently; if one fails, the others still update and the model re-weights over what's available.</div>
 
 <div class="grid cols-2">
@@ -9,15 +9,13 @@
     <h2>The Odds API key</h2>
     {% if key_tail %}<p>Key saved (…{{ key_tail }}).{% if usage.remaining %} Credits remaining: <b>{{ usage.remaining }}</b> · used {{ usage.used }} · last call cost {{ usage.last_cost }}.{% endif %}</p>
     {% else %}<p class="muted">No key yet. Get one at <a href="https://the-odds-api.com" target="_blank" rel="noopener">the-odds-api.com</a>. It's saved to the local <code>.env</code> file only.</p>{% endif %}
-    <form class="inline" method="post" action="{{ url_for('main.set_key') }}">
-      <input name="key" type="password" placeholder="Paste Odds API key" style="width:300px" autocomplete="off">
-      <button type="submit">Save key</button>
-    </form>
+    <a class="btn" href="{{ url_for('main.settings') }}">Manage keys in Settings</a>
     <p class="small muted">Regions: <code>{{ cfg.ODDS_API_REGIONS }}</code> · odds pulled every {{ cfg.ODDS_API_INTERVAL_MINUTES }} min (3 credits per pull per region). Other sources refresh every {{ cfg.REFRESH_INTERVAL_MINUTES }} min; expert articles every {{ cfg.EXPERTS_INTERVAL_MINUTES }} min. Change these in <code>.env</code>.</p>
   </div>
   <div class="card">
     <h2>Refresh now</h2>
     <form method="post" action="{{ url_for('main.do_refresh') }}" class="inline" style="flex-direction:column; align-items:flex-start">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label><input type="checkbox" name="odds" value="1"> Force an Odds API pull (uses credits)</label>
       <label><input type="checkbox" name="experts" value="1"> Re-scrape expert picks</label>
       <button type="submit">Run refresh</button>
