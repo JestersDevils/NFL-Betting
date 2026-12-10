@@ -62,7 +62,7 @@ def resume():
 def order():
     data = request.get_json(force=True)
     try:
-        rec = ENGINE.manual_trade(data["ticker"], data["side"])
+        rec = ENGINE.manual_trade(data["ticker"], data["side"], data.get("strategy"))
         return jsonify({"ok": True, "order": rec})
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "error": str(e)}), 400
@@ -72,7 +72,7 @@ def order():
 def cancel():
     data = request.get_json(force=True)
     try:
-        ENGINE.client().cancel_order(data["order_id"], data["ticker"])
+        ENGINE.cancel(data["order_id"], data["ticker"], "cancelled by you")
         return jsonify({"ok": True})
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "error": str(e)}), 400

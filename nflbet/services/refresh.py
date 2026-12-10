@@ -280,8 +280,10 @@ def build_context(g, ctx):
     if nv and nv["game_id"] in ctx["pre_game"]:
         elo_t = ctx["pre_game"][nv["game_id"]]
     else:
-        from ..model.elo import HFA, MEAN
-        elo_t = (ctx["ratings"].get(g["home"], MEAN), ctx["ratings"].get(g["away"], MEAN), 0 if g["neutral"] else HFA)
+        from ..model import tuning
+        from ..model.elo import MEAN
+        hfa = tuning.get()["elo_hfa"]
+        elo_t = (ctx["ratings"].get(g["home"], MEAN), ctx["ratings"].get(g["away"], MEAN), 0 if g["neutral"] else hfa)
     open_spread = info.get("open_home_spread") if info.get("open_home_spread") is not None else first.get("home_spread")
     open_total = info.get("open_total") if info.get("open_total") is not None else first.get("total")
     return {

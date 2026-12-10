@@ -85,8 +85,9 @@ Buying at price c with fee f pays $1 if the contract wins. That means φ = (1 �
 **Limits checked on every order** (all editable on the screen):
 - stake per trade, max $ per game, max positions per game, max total exposure
 - daily loss limit (halts auto-trading)
-- minimum EV and minimum edge after the real fee for that order size
-- price band: 20–80¢ by default, because deep-tail longshots mostly reflect error in the model's distribution shape, which the paper doesn't validate
+- minimum EV, minimum edge (after the real fee for that order size) and price band, set **per strategy** on the Tuning page. For Model EV the default band is 20–80¢, because deep-tail longshots mostly reflect error in the model's distribution shape, which the paper doesn't validate
+- max bid/ask spread to take and minimum contract volume
+- max drawdown from peak equity since auto-trading was last turned on (halts auto-trading)
 - trading stops a set number of minutes before kickoff
 - model inputs must have refreshed recently
 - no stacking more on a contract you already hold
@@ -97,11 +98,47 @@ On the **Live trading** screen:
 - **Click a game** to chart it: the model's P(home margin > x) and P(total > x) curves plotted against every Kalshi contract's mid price. Dots below the line are cheap YES; dots above are cheap NO. The link `/trading#game=<id>` opens a game directly.
 - **Close all positions**: turns auto-trading off, cancels resting orders, and exits every position. In demo/live this uses reduce-only immediate-or-cancel orders, accepting at most `close_slippage` (default 5¢) worse than the best bid/ask, and reports anything that couldn't fill. Each position also has its own **Close** button.
 
-Orders are immediate-or-cancel limit orders at the displayed price, sent through Kalshi's V2 order endpoint. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
+Taking strategies send immediate-or-cancel limit orders at the displayed price, through Kalshi's V2 order endpoint. The maker strategy sends good-till-cancelled limit orders that never cross the spread. The app cancels them on time-out, re-pricing, the kill switch, close-all, and the kickoff cutoff. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
 
-The taker fee is estimated as `ceil(0.07 × contracts × P × (1−P))` to the cent (`KALSHI_TAKER_FEE_RATE`). That's Kalshi's published quadratic schedule for these series; check it against Kalshi's current fee page. For demo and live fills, the fees Kalshi reports are recorded in the order log.
+The taker fee is estimated as `ceil(0.07 × contracts × P × (1−P))` to the cent, and the maker fee with a 0.0175 coefficient. That's Kalshi's published quadratic schedule for these series; check it against Kalshi's current fee page. Both coefficients can be edited on the Tuning page. For demo and live fills, the fees Kalshi reports are recorded in the order log.
 
 Run it in paper and then demo mode long enough to trust it before going live.
+
+## Tuning page
+
+**Model tuning** (both versions) controls the numbers behind every prediction:
+- signal weights (sportsbook, Kalshi, ESPN FPI, Elo, experts)
+- line-movement lean and cap
+- injury values: starting QB, other positions, doubtful/questionable, cap
+- rest days
+- expert ATS swing
+- weather adjustments to totals: wind, rain, cold
+- Elo K, home field and offseason regression
+- the paper's distribution settings: KDE bandwidth, minimum stratum size, first season, bootstrap-CI gate
+- the minimum EV to recommend a sportsbook bet
+- Kalshi fee coefficients
+
+Saving re-runs predictions in the background. Changing the Elo or distribution settings rebuilds them, which takes about 30 s. Defaults follow the paper where it gives a value.
+
+**Trading strategies** (trading version) can be switched on in any combination, and each has its own parameters. Every order a strategy proposes still passes the limits above. The Live trading screen shows candidates, orders and paper P&L per strategy, and the EV table can be filtered by strategy.
+
+| Strategy | Idea | Source |
+|---|---|---|
+| Model EV | The original: price contracts with the blended model distribution, take when EV after fees clears the bar | Dmochowski (2023), PLoS ONE |
+| Favorite-longshot fade | Model-free recalibration p = logistic(slope × logit(price)); slope > 1 means cheap contracts are overpriced. The bias is scaled down as kickoff nears. Buys NO only by default | Bürgi, Deng & Whelan, *Makers and Takers* (2025/26); Le, *Decomposing Crowd Wisdom* (2026); Becker (2026) |
+| Passive maker quotes | Rest limit orders inside the spread below fair value and pay the maker fee only when filled. Required edge widens with the contract's logit-space belief volatility; quoting pauses after jumps | Bürgi, Deng & Whelan (takers lose far more than makers); Becker (2026); Dalen, *Toward Black-Scholes for Prediction Markets* (2025) |
+| Sportsbook leads Kalshi | Use only the de-vigged sportsbook consensus (and the paper's F at the consensus line) as the leading price; buy Kalshi when it lags by more than the gap | Ng, Peng, Tao & Zhou, *Price Discovery and Trading in Modern Prediction Markets* (SSRN) |
+| Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
+
+Risk overlays drawn from the same reading:
+- **Spread and volume filters.** Illiquid and tail prices are noisy (Diercks, Katz & Wright, *Kalshi and the Rise of Macro Markets*, 2026).
+- **No trading inside the kickoff cutoff.** Price distortions cluster just before settlement (Dai, Jia & Yu, *Settlement Manipulation in Prediction Markets*, 2026).
+- **Single-game contracts only, never parlays.** Moshrefi, *Prices, Probabilities, and Parlays* (2026), finds parlays systematically overpriced.
+- **A drawdown stop and conservative defaults.** In *Prediction Arena* (2026), AI models trading live on Kalshi lost money.
+
+The crypto-derivatives (ScienceDirect) paper could not be located, so nothing is based on it.
+
+In paper mode, maker fills are simulated conservatively: a resting bid fills only once the ask drops to it. The research effects are small after fees and were measured on Kalshi as a whole, not on NFL contracts. Compare strategies in Paper before using real money.
 
 ## Security
 

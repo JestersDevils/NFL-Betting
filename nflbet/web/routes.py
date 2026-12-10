@@ -273,6 +273,86 @@ def settings():
                            key_dir=str(KEY_DIR))
 
 
+# ------------------------------------------------------------------ tuning (model + strategies)
+def _after_tuning_change(refit):
+    """Re-run predictions (and a trading scan) in the background so the new numbers show up."""
+    from flask import current_app
+    trading = current_app.config.get("TRADING_ENABLED")
+
+    def work():
+        from ..services import context
+        try:
+            if refit:
+                context._cache.update(key=None, ctx=None)
+            refresh.run_predictions()
+            if trading:
+                from ..trading.engine import ENGINE
+                ENGINE.scan()
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger("nflbet").exception("re-predict after tuning change failed")
+    threading.Thread(target=work, daemon=True).start()
+
+
+@bp.route("/tuning")
+def tuning_page():
+    from flask import current_app
+    from ..model import tuning
+    from ..trading import strategies
+    trading = current_app.config.get("TRADING_ENABLED")
+    strat, stats, mode = None, {}, None
+    if trading:
+        from ..trading.engine import ENGINE
+        strategies.migrate_from_limits(ENGINE.settings())
+        strat = strategies.view()
+        mode = ENGINE.settings()["mode"]
+        stats = ENGINE.strategy_stats(mode)
+    return render_template("tuning.html", groups=tuning.grouped(), trading=trading, strategies=strat,
+                           stats=stats, mode=mode, overlays=strategies.OVERLAYS)
+
+
+@bp.post("/tuning/model")
+def save_tuning():
+    from ..model import tuning
+    try:
+        _, refit = tuning.save(request.form)
+    except ValueError as e:
+        flash(f"Not saved: {e}")
+        return redirect(url_for("main.tuning_page"))
+    _after_tuning_change(bool(refit))
+    flash("Model tuning saved. Predictions are being recalculated" +
+          (" (distributions/Elo are being rebuilt, about 30 s)." if refit else "."))
+    return redirect(url_for("main.tuning_page") + "#model")
+
+
+@bp.post("/tuning/model/reset")
+def reset_tuning():
+    from ..model import tuning
+    tuning.reset()
+    _after_tuning_change(True)
+    flash("Model tuning reset to defaults.")
+    return redirect(url_for("main.tuning_page") + "#model")
+
+
+@bp.post("/tuning/strategy/<sid>")
+def save_strategy(sid):
+    from flask import current_app
+    if not current_app.config.get("TRADING_ENABLED"):
+        abort(404)
+    from ..trading import strategies
+    try:
+        if request.form.get("reset"):
+            strategies.reset(sid)
+            flash(f"{strategies.STRATEGIES[sid]['name']}: reset to defaults.")
+        else:
+            cur = strategies.save(sid, request.form)
+            flash(f"{strategies.STRATEGIES[sid]['name']}: saved ({'ON' if cur['enabled'] else 'OFF'}).")
+    except (ValueError, KeyError) as e:
+        flash(f"Not saved: {e}")
+    _after_tuning_change(False)
+    return redirect(url_for("main.tuning_page") + f"#s-{sid}")
+
+
 @bp.post("/settings/odds-key")
 def set_key():
     key = request.form.get("key", "").strip()

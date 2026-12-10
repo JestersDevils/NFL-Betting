@@ -1,0 +1,439 @@
+"""Selectable, tunable trading strategies for Kalshi NFL contracts.
+
+Each strategy turns the current Kalshi book (plus the model and sportsbook data) into candidate orders.
+Every candidate carries its own probability estimate `p`, the price, and the thresholds it must pass;
+the engine applies the shared risk limits (stake, exposure, kickoff cutoff, kill switch...) on top.
+
+Research behind each one (see README -> Strategies):
+  ev_model     Dmochowski (2023) PLoS ONE: line-conditional outcome distribution + Eq. 3/4 expected profit.
+  longshot     Burgi, Deng & Whelan, "Makers and Takers: The Economics of the Kalshi Prediction Market"
+               (2025/26): Kalshi shows a favorite-longshot bias; cheap contracts win less often than
+               their price. Le, "Decomposing Crowd Wisdom" (2026): calibration error depends on the time
+               to expiry (horizon effect). Becker (2026): YES takers pay an "optimism tax".
+  maker        Burgi-Deng-Whelan and Becker: makers earn far better returns than takers (taker average
+               about -32% vs maker about -10% in BDW; maker +2.7% / taker -2.7% at 50c in Becker).
+               Quote width scales with belief volatility in logit space, following Dalen,
+               "Toward Black-Scholes for Prediction Markets" (2025).
+  book_gap     Ng, Peng, Tao & Zhou, "Price Discovery and Trading in Modern Prediction Markets":
+               the deeper venue leads and the lagging one catches up. For NFL the sportsbook consensus is
+               the deep market, so Kalshi prices that lag it are the trade.
+  flow         Ng et al.: net order imbalance from LARGE trades predicts subsequent returns.
+Risk overlays used by all strategies:
+  Diercks, Katz & Wright, "Kalshi and the Rise of Macro Markets" (2026): tails and illiquid markets are
+    noisy -> max bid/ask spread and min volume filters.
+  Dai, Jia & Yu, "Settlement Manipulation in Prediction Markets" (2026): distortions concentrate right
+    before settlement -> no trading inside the kickoff cutoff (model is pre-game only anyway).
+  Moshrefi, "Prices, Probabilities, and Parlays" (2026): multi-leg parlays are systematically overpriced
+    and price must be read together with time to expiry -> only single-game contracts are ever bought.
+  "Prediction Arena" (2026): frontier AI models trading live on Kalshi lost money -> conservative
+    defaults, a drawdown stop and a daily loss limit.
+"""
+import math
+from datetime import datetime, timedelta, timezone
+
+from .. import db
+from . import markets
+
+# ------------------------------------------------------------------ parameter registry
+COMMON = {
+    "min_ev":    dict(d=0.03, lo=0, hi=1, step=0.005, label="Min expected profit per $1"),
+    "min_edge":  dict(d=0.03, lo=0, hi=0.5, step=0.005, label="Min edge (prob - all-in cost)"),
+    "min_price": dict(d=0.20, lo=0.01, hi=0.99, step=0.01, label="Min contract price"),
+    "max_price": dict(d=0.80, lo=0.01, hi=0.99, step=0.01, label="Max contract price"),
+    "stake_mult": dict(d=1.0, lo=0, hi=5, step=0.1, label="Stake multiplier",
+                       help="x the global stake per trade on the Live trading page"),
+}
+
+
+def _c(**over):
+    """Copy of COMMON with some defaults overridden."""
+    out = {k: dict(v) for k, v in COMMON.items()}
+    for k, v in over.items():
+        out[k]["d"] = v
+    return out
+
+
+STRATEGIES = {
+    "ev_model": {
+        "name": "Model EV (Dmochowski 2023)",
+        "cite": "Dmochowski (2023), PLoS ONE",
+        "summary": "Prices every contract with the blended model distribution (paper's line-conditional F "
+                   "shifted by the other signals) and takes the ask when expected profit after fees clears "
+                   "the threshold. The original strategy.",
+        "order": "take", "default_on": True,
+        "params": _c(),
+    },
+    "longshot": {
+        "name": "Favorite-longshot fade",
+        "cite": "Burgi, Deng & Whelan (2025/26); Le (2026); Becker (2026)",
+        "summary": "Model-free. Recalibrates the Kalshi price with p = logistic(slope x logit(price)). A slope "
+                   "above 1 says cheap contracts are overpriced and favorites underpriced, which is the bias "
+                   "the papers measure. The bias is scaled down as kickoff approaches, because calibration "
+                   "improves near expiry (Le's horizon effect). By default it only buys NO, the side Becker "
+                   "finds YES-buyers overpay against.",
+        "order": "take", "default_on": False,
+        "params": {
+            **_c(min_ev=0.01, min_edge=0.01, min_price=0.05, max_price=0.95),
+            "slope": dict(d=1.10, lo=1.0, hi=1.6, step=0.01, label="Calibration slope (1 = no bias)",
+                          help="1.10 turns a 10c price into ~8.2% and a 90c price into ~91.8%"),
+            "horizon_h": dict(d=72, lo=0, hi=336, step=6, label="Full bias at or beyond (hours to kickoff)",
+                              help="Closer than this the slope shrinks linearly toward 1. 0 = always full bias"),
+            "no_only": dict(d=1, lo=0, hi=1, step=1, label="Buy NO only (1 = yes)"),
+            "model_weight": dict(d=0.0, lo=0, hi=1, step=0.05, label="Blend in the EV model (0-1)",
+                                 help="0 = purely the recalibrated market price"),
+        },
+    },
+    "maker": {
+        "name": "Passive maker quotes",
+        "cite": "Burgi, Deng & Whelan (2025/26); Becker (2026); Dalen (2025)",
+        "summary": "Instead of paying the spread, rests a limit order inside it at a price below the model's "
+                   "fair value, and pays the lower maker fee only if filled. The required edge widens with "
+                   "the contract's recent belief volatility in logit space over the order's life (Dalen). "
+                   "Quoting pauses after a jump. Orders are re-priced when fair value moves, cancelled after "
+                   "their time-to-live, and always cancelled before the kickoff cutoff.",
+        "order": "make", "default_on": False,
+        "params": {
+            **_c(min_ev=0.02, min_edge=0.03),
+            "improve": dict(d=0.01, lo=0, hi=0.10, step=0.01, label="Improve best bid/ask by ($)",
+                            help="0 = join the best price; never crosses the spread"),
+            "requote": dict(d=0.02, lo=0.01, hi=0.20, step=0.01, label="Re-price when target moves by ($)"),
+            "ttl_min": dict(d=60, lo=1, hi=1440, step=5, label="Cancel unfilled orders after (min)"),
+            "max_resting": dict(d=10, lo=0, hi=100, step=1, label="Max resting orders"),
+            "vol_mult": dict(d=1.0, lo=0, hi=5, step=0.1, label="Belief-vol edge multiplier",
+                             help="extra edge = mult x sigma_logit x p(1-p) x sqrt(TTL hours)"),
+            "vol_window_h": dict(d=6, lo=1, hi=72, step=1, label="Belief-vol lookback (hours)"),
+            "jump_logit": dict(d=0.5, lo=0.1, hi=3, step=0.1, label="Jump = logit move larger than"),
+            "jump_cool_min": dict(d=30, lo=0, hi=600, step=5, label="Pause quoting after a jump (min)"),
+            "use_model": dict(d=1, lo=0, hi=1, step=1, label="Fair value = EV model (1) or recalibrated mid (0)"),
+        },
+    },
+    "book_gap": {
+        "name": "Sportsbook leads Kalshi",
+        "cite": "Ng, Peng, Tao & Zhou (SSRN 5331995)",
+        "summary": "Uses only the sportsbook consensus (de-vigged moneyline, or the paper's F(m|s) at the "
+                   "consensus line for spreads and totals) as the leading price. Buys on Kalshi when Kalshi "
+                   "lags it by more than the gap. Requires fresh sportsbook data and enough Kalshi volume. "
+                   "The paper finds lead-lag is strongest when the leading market is liquid.",
+        "order": "take", "default_on": False,
+        "params": {
+            **_c(min_ev=0.02, min_edge=0.03),
+            "max_age_min": dict(d=60, lo=5, hi=1440, step=5, label="Sportsbook odds no older than (min)"),
+            "min_volume": dict(d=500, lo=0, hi=1e6, step=100, label="Min Kalshi contract volume"),
+        },
+    },
+    "flow": {
+        "name": "Large-trade order flow",
+        "cite": "Ng, Peng, Tao & Zhou (SSRN 5331995)",
+        "summary": "Reads recent Kalshi trades. When large prints (at least N contracts) are lopsidedly buying "
+                   "one side, it follows them. The paper finds big-trade order imbalance predicts subsequent "
+                   "returns. Assumes the price keeps drifting by the given amount. By default it also needs "
+                   "the EV model not to disagree.",
+        "order": "take", "default_on": False,
+        "params": {
+            **_c(min_ev=0.01, min_edge=0.01),
+            "lookback_min": dict(d=30, lo=5, hi=720, step=5, label="Look back (min)"),
+            "big_size": dict(d=250, lo=1, hi=1e5, step=10, label="Large trade = at least (contracts)"),
+            "min_imbalance": dict(d=0.6, lo=0.1, hi=1, step=0.05, label="Min imbalance |buy-sell|/total"),
+            "min_big_volume": dict(d=1000, lo=0, hi=1e6, step=100, label="Min large-trade volume"),
+            "drift": dict(d=0.03, lo=0, hi=0.2, step=0.005, label="Expected follow-through ($)",
+                          help="p = mid + drift x imbalance"),
+            "max_markets": dict(d=25, lo=1, hi=200, step=1, label="Markets checked per scan (by volume)"),
+            "model_agree": dict(d=1, lo=0, hi=1, step=1, label="Require model not to disagree (1 = yes)"),
+        },
+    },
+}
+
+OVERLAYS = ("Diercks, Katz & Wright (2026): spread/volume filters; Dai, Jia & Yu (2026): no trading near "
+            "settlement; Moshrefi (2026): single-game contracts only; Prediction Arena (2026): drawdown stop.")
+
+
+# ------------------------------------------------------------------ settings
+def settings():
+    saved = db.get_meta("strategy_settings") or {}
+    out = {}
+    for sid, spec in STRATEGIES.items():
+        sv = saved.get(sid, {})
+        cfg = {k: sv.get(k, p["d"]) for k, p in spec["params"].items()}
+        cfg["enabled"] = bool(sv.get("enabled", spec["default_on"]))
+        out[sid] = cfg
+    return out
+
+
+def save(sid, form):
+    if sid not in STRATEGIES:
+        raise ValueError("unknown strategy")
+    saved = db.get_meta("strategy_settings") or {}
+    cur = settings()[sid]
+    spec = STRATEGIES[sid]["params"]
+    for k, p in spec.items():
+        raw = form.get(k)
+        if raw in (None, ""):
+            continue
+        v = min(max(float(raw), p["lo"]), p["hi"])
+        cur[k] = int(round(v)) if float(p["step"]).is_integer() and float(p["d"]).is_integer() else v
+    cur["max_price"] = max(cur["max_price"], cur["min_price"])
+    cur["enabled"] = bool(form.get("enabled"))
+    saved[sid] = cur
+    db.set_meta("strategy_settings", saved)
+    return cur
+
+
+def set_enabled(sid, on):
+    saved = db.get_meta("strategy_settings") or {}
+    cur = settings()[sid]
+    cur["enabled"] = bool(on)
+    saved[sid] = cur
+    db.set_meta("strategy_settings", saved)
+
+
+def reset(sid):
+    saved = db.get_meta("strategy_settings") or {}
+    saved.pop(sid, None)
+    db.set_meta("strategy_settings", saved)
+
+
+def migrate_from_limits(trading_settings):
+    """First run: carry the old global EV thresholds into the Model EV strategy."""
+    saved = db.get_meta("strategy_settings")
+    if saved is not None:
+        return
+    ev = {k: trading_settings[k] for k in ("min_ev", "min_edge", "min_price", "max_price") if k in trading_settings}
+    db.set_meta("strategy_settings", {"ev_model": {**ev, "enabled": True}} if ev else {})
+
+
+def view():
+    st = settings()
+    out = []
+    for sid, spec in STRATEGIES.items():
+        items = [{"key": k, **p, "value": st[sid][k], "changed": st[sid][k] != p["d"]}
+                 for k, p in spec["params"].items()]
+        out.append({"id": sid, **{k: spec[k] for k in ("name", "cite", "summary", "order")},
+                    "enabled": st[sid]["enabled"], "items": items})
+    return out
+
+
+# ------------------------------------------------------------------ helpers
+def logit(p):
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return math.log(p / (1 - p))
+
+
+def sigmoid(x):
+    return 1 / (1 + math.exp(-x))
+
+
+def mid(c):
+    if c.get("yes_bid") and c.get("yes_ask"):
+        return (c["yes_bid"] + c["yes_ask"]) / 2
+    return None
+
+
+def candidate(sid, cfg, env, c, side, price, p, fee_rate, order, why, book_side=None, api_price=None, size=None,
+              needs_model=False):
+    """Uniform candidate order. price = cost per contract of the side bought (YES or NO)."""
+    g = env["games"][c["game_id"]]
+    k = price + markets.fee(100, price, fee_rate) / 100     # all-in per contract (100-lot fee estimate)
+    phi = (1 - k) / k
+    if book_side is None:                                   # taking: YES lifts the ask, NO hits the bid
+        book_side = "bid" if side == "YES" else "ask"
+        api_price = price if side == "YES" else round(1 - price, 4)
+    return {
+        "strategy": sid, "order": order, "why": why,
+        "ticker": c["ticker"], "kind": c["kind"], "game_id": g["id"],
+        "matchup": f"{g['away']} @ {g['home']}", "kickoff": g["kickoff"],
+        "description": markets.describe(c, g["home"], g["away"]),
+        "team": c["team"], "strike": c["strike"], "volume": c["volume"],
+        "side": side, "price": round(price, 4), "p": p, "phi": phi, "ev": p / k - 1, "edge": p - k,
+        "book_side": book_side, "api_price": api_price, "size": size, "fee_rate": fee_rate,
+        "min_ev": cfg["min_ev"], "min_edge": cfg["min_edge"], "min_price": cfg["min_price"],
+        "max_price": cfg["max_price"], "stake_mult": cfg["stake_mult"], "needs_model": needs_model,
+    }
+
+
+def take_sides(sid, cfg, env, c, p_yes, why, needs_model=False):
+    out = []
+    if c["yes_ask"] and 0 < c["yes_ask"] < 1:
+        out.append(candidate(sid, cfg, env, c, "YES", c["yes_ask"], p_yes, env["fee_take"], "take", why,
+                             size=c["yes_ask_size"], needs_model=needs_model))
+    if c["yes_bid"] and 0 < c["yes_bid"] < 1:
+        out.append(candidate(sid, cfg, env, c, "NO", round(1 - c["yes_bid"], 4), 1 - p_yes, env["fee_take"], "take",
+                             why, size=c["yes_bid_size"], needs_model=needs_model))
+    return out
+
+
+def hours_to(kickoff):
+    ko = datetime.fromisoformat(kickoff.replace("Z", "+00:00"))
+    return max((ko - datetime.now(timezone.utc)).total_seconds() / 3600, 0)
+
+
+# ------------------------------------------------------------------ strategies
+def run_ev_model(cfg, env):
+    out = []
+    for c in env["contracts"].values():
+        p = env["model_p"].get(c["ticker"])
+        if p is not None:
+            out += take_sides("ev_model", cfg, env, c, p, "model probability", needs_model=True)
+    return out
+
+
+def calibrated(c, env, cfg):
+    m = mid(c)
+    if m is None:
+        return None, None
+    h = hours_to(env["games"][c["game_id"]]["kickoff"])
+    full = cfg["horizon_h"] <= 0 or h >= cfg["horizon_h"]
+    slope = cfg["slope"] if full else 1 + (cfg["slope"] - 1) * (h / cfg["horizon_h"])
+    return sigmoid(slope * logit(m)), slope
+
+
+def run_longshot(cfg, env):
+    out = []
+    for c in env["contracts"].values():
+        p_cal, slope = calibrated(c, env, cfg)
+        if p_cal is None:
+            continue
+        mp = env["model_p"].get(c["ticker"])
+        w = cfg["model_weight"] if mp is not None else 0
+        p = (1 - w) * p_cal + w * (mp or 0)
+        why = f"mid {mid(c):.2f} -> calibrated {p_cal:.3f} (slope {slope:.2f})"
+        for o in take_sides("longshot", cfg, env, c, p, why, needs_model=w > 0):
+            if cfg["no_only"] and o["side"] != "NO":
+                continue
+            out.append(o)
+    return out
+
+
+def logit_vol(ticker, window_h):
+    """Realised belief volatility (logit units per sqrt(hour)) and the largest single move, from
+    the engine's own scan history (kalshi_ticks)."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=window_h)).isoformat()
+    rows = db.query("SELECT ts, bid, ask FROM kalshi_ticks WHERE ticker=? AND ts>=? ORDER BY ts", (ticker, since))
+    pts = [(datetime.fromisoformat(r["ts"]), logit((r["bid"] + r["ask"]) / 2)) for r in rows if r["bid"] and r["ask"]]
+    if len(pts) < 3:
+        return None, 0.0, None
+    ss, jump, jump_ts = 0.0, 0.0, None
+    for (t0, x0), (t1, x1) in zip(pts, pts[1:]):
+        d = x1 - x0
+        ss += d * d
+        if abs(d) > jump:
+            jump, jump_ts = abs(d), t1
+    hours = max((pts[-1][0] - pts[0][0]).total_seconds() / 3600, 1 / 60)
+    return math.sqrt(ss / hours), jump, jump_ts
+
+
+def run_maker(cfg, env):
+    out = []
+    lcfg = settings()["longshot"]   # the recalibrated mid uses the longshot strategy's slope settings
+    for c in env["contracts"].values():
+        bid, ask = c["yes_bid"], c["yes_ask"]
+        if not bid or not ask or ask - bid < 0.02:     # need room to rest inside (or at) the spread
+            continue
+        if cfg["use_model"]:
+            fair = env["model_p"].get(c["ticker"])
+        else:
+            fair, _ = calibrated(c, env, lcfg)
+        if fair is None:
+            continue
+        sigma, jump, jump_ts = logit_vol(c["ticker"], cfg["vol_window_h"])
+        if jump_ts and jump >= cfg["jump_logit"] and \
+                datetime.now(timezone.utc) - jump_ts < timedelta(minutes=cfg["jump_cool_min"]):
+            continue
+        vol_edge = cfg["vol_mult"] * (sigma or 0) * fair * (1 - fair) * math.sqrt(cfg["ttl_min"] / 60)
+        need = cfg["min_edge"] + vol_edge
+        why = f"fair {fair:.3f}; vol edge {vol_edge * 100:.1f}c" + ("" if sigma is not None else " (no vol history yet)")
+        # buy YES: rest a bid at most best bid + improve, below the ask, and at least `need` under fair
+        yes_px = math.floor(min(bid + cfg["improve"], ask - 0.01, fair - need) * 100 + 1e-9) / 100
+        if yes_px >= 0.01 and yes_px >= bid - 1e-9:
+            o = candidate("maker", cfg, env, c, "YES", yes_px, fair, env["fee_make"], "make", why,
+                          book_side="bid", api_price=yes_px, needs_model=bool(cfg["use_model"]))
+            o["min_edge"] = need
+            out.append(o)
+        # buy NO: rest a YES ask at least best ask - improve, above the bid; NO cost = 1 - that price
+        ask_px = math.ceil(max(ask - cfg["improve"], bid + 0.01, fair + need) * 100 - 1e-9) / 100
+        if ask_px <= 0.99 and ask_px <= ask + 1e-9:
+            o = candidate("maker", cfg, env, c, "NO", round(1 - ask_px, 4), 1 - fair, env["fee_make"], "make", why,
+                          book_side="ask", api_price=ask_px, needs_model=bool(cfg["use_model"]))
+            o["min_edge"] = need
+            out.append(o)
+    return out
+
+
+def run_book_gap(cfg, env):
+    out = []
+    now = datetime.now(timezone.utc)
+    for c in env["contracts"].values():
+        mk = env["market"].get(c["game_id"])
+        if not mk or not mk.get("fetched_at") or c["volume"] < cfg["min_volume"]:
+            continue
+        age = now - datetime.fromisoformat(mk["fetched_at"])
+        if age > timedelta(minutes=cfg["max_age_min"]):
+            continue
+        g = env["games"][c["game_id"]]
+        if c["kind"] == "game" and mk.get("home_prob"):
+            p = mk["home_prob"] if c["team"] == g["home"] else 1 - mk["home_prob"]
+        else:
+            p = markets.yes_probability(c, g["home"], mk["F"], mk["Ft"]) if mk.get("F") else None
+        if p is None:
+            continue
+        out += take_sides("book_gap", cfg, env, c, p,
+                          f"sportsbook consensus {p:.3f} ({int(age.total_seconds() // 60)} min old)")
+    return out
+
+
+def run_flow(cfg, env):
+    out = []
+    since = int((datetime.now(timezone.utc) - timedelta(minutes=cfg["lookback_min"])).timestamp())
+    ranked = sorted(env["contracts"].values(), key=lambda c: -(c["volume"] or 0))[:int(cfg["max_markets"])]
+    for c in ranked:
+        m = mid(c)
+        if m is None:
+            continue
+        try:
+            trades = markets.fetch_trades(c["ticker"], since)
+        except Exception:  # noqa: BLE001 - one market failing should not stop the scan
+            continue
+        buy_yes = buy_no = 0.0
+        for t in trades:
+            n = t["count"]
+            if n < cfg["big_size"]:
+                continue
+            if t["taker_side"] == "yes":
+                buy_yes += n
+            elif t["taker_side"] == "no":
+                buy_no += n
+        tot = buy_yes + buy_no
+        if tot < cfg["min_big_volume"] or tot <= 0:
+            continue
+        imb = (buy_yes - buy_no) / tot
+        if abs(imb) < cfg["min_imbalance"]:
+            continue
+        p = min(max(m + cfg["drift"] * imb, 0.01), 0.99)
+        why = f"large trades {buy_yes:.0f} YES / {buy_no:.0f} NO in {cfg['lookback_min']:.0f} min (imbalance {imb:+.2f})"
+        want = "YES" if imb > 0 else "NO"
+        mp = env["model_p"].get(c["ticker"])
+        for o in take_sides("flow", cfg, env, c, p, why):
+            if o["side"] != want:
+                continue
+            if cfg["model_agree"] and mp is not None:
+                mp_side = mp if want == "YES" else 1 - mp
+                if mp_side < o["price"]:          # model says this side is overpriced at the ask
+                    continue
+            out.append(o)
+    return out
+
+
+RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
+           "book_gap": run_book_gap, "flow": run_flow}
+
+
+def generate(env, only_enabled=True):
+    st = settings()
+    out, errors = [], {}
+    for sid, fn in RUNNERS.items():
+        if only_enabled and not st[sid]["enabled"]:
+            continue
+        try:
+            out += fn(st[sid], env)
+        except Exception as e:  # noqa: BLE001
+            errors[sid] = f"{type(e).__name__}: {e}"
+    return out, errors

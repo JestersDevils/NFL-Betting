@@ -15,14 +15,13 @@ Pipeline (all in the paper's margin convention, m = home - visitor, s > 0 = home
    Totals use the same machinery with F(t | tau). Moneylines are the s = 0 case.
 """
 from .distribution import ev_home, ev_visitor, no_bet_band, payout
+from . import tuning
 from .elo import expected_margin
 
-WEIGHTS = {"market": 0.50, "kalshi": 0.12, "espn_fpi": 0.13, "elo": 0.15, "experts": 0.10}
-MIN_EV = 0.0          # paper: any positive expected profit; raise to be more selective
-# pts of extra lean per point the line moved since open (steam), capped. Kept small: the paper finds
-# the CURRENT line is already an unbiased median, so this is an unvalidated heuristic on top of it.
-MOMENTUM = 0.10
-MOMENTUM_CAP = 0.75
+# Tunable numbers (signal weights, momentum, injury/rest/weather values, bet threshold) live in
+# tuning.py and are edited on Settings -> Model tuning. Defaults: weights market .50 / kalshi .12 /
+# FPI .13 / Elo .15 / experts .10; momentum kept small because the paper finds the CURRENT line is
+# already an unbiased median, so line movement is an unvalidated heuristic on top of it.
 
 # points of team strength lost when the player is out (non-QB values are per player)
 POS_POINTS = {"QB": 5.0, "WR": 0.6, "TE": 0.4, "RB": 0.35, "OT": 0.5, "T": 0.5, "G": 0.35, "OG": 0.35,
@@ -31,7 +30,6 @@ POS_POINTS = {"QB": 5.0, "WR": 0.6, "TE": 0.4, "RB": 0.35, "OT": 0.5, "T": 0.5, 
               "P": 0.1, "LS": 0.05}
 STATUS_MULT = {"out": 1.0, "injured reserve": 1.0, "ir": 1.0, "doubtful": 0.85, "questionable": 0.35,
                "suspension": 1.0, "pup": 1.0}
-NON_QB_CAP = 4.0
 
 
 def to_paper(home_spread):
@@ -43,22 +41,24 @@ def snap(x):
     return None if x is None else round(x * 2) / 2
 
 
-def injury_points(injuries, team, starter_qb):
+def injury_points(injuries, team, starter_qb, T=None):
     """Points of strength lost. Only the team's current starting QB counts at QB (backup QBs don't)."""
+    T = T or tuning.get()
+    status_mult = {**STATUS_MULT, "doubtful": T["inj_doubtful"], "questionable": T["inj_questionable"]}
     qb_pts, other_pts, notes = 0.0, 0.0, []
     for inj in injuries:
         if inj["team"] != team:
             continue
         st = (inj.get("status") or "").lower()
-        mult = next((v for k, v in STATUS_MULT.items() if k in st), 0.0)
+        mult = next((v for k, v in status_mult.items() if k in st), 0.0)
         if not mult:
             continue
         pos = (inj.get("position") or "").upper()
-        v = POS_POINTS.get(pos, 0.2) * mult
+        v = (T["inj_qb"] if pos == "QB" else POS_POINTS.get(pos, 0.2) * T["inj_scale"]) * mult
         if pos == "QB":
             player = (inj.get("player") or "").split()
             is_starter = bool(starter_qb and player and player[-1].lower() in starter_qb.lower())
-            if not is_starter and mult >= 0.85 and starter_qb:
+            if not is_starter and mult >= 0.8 and starter_qb:
                 notes.append(f"{inj['player']} (QB, {inj['status']}) not counted: {starter_qb} started last game")
             if not is_starter or qb_pts:
                 continue
@@ -68,26 +68,27 @@ def injury_points(injuries, team, starter_qb):
             other_pts += v
             if v >= 0.4:
                 notes.append(f"{inj['player']} ({pos}, {inj['status']}) -{v:.1f}")
-    return qb_pts + min(other_pts, NON_QB_CAP), notes
+    return qb_pts + min(other_pts, T["inj_cap"]), notes
 
 
-def weather_total_adjustment(w, indoor):
+def weather_total_adjustment(w, indoor, T=None):
     """Points added to the expected total (negative = lower scoring). Heuristic, not from the paper."""
     if not w or indoor:
         return 0.0, []
+    T = T or tuning.get()
     adj, notes = 0.0, []
     wind = w.get("wind_mph") or 0
-    if wind >= 12:
-        a = -min((wind - 10) * 0.3, 5.0)
+    if wind >= T["wind_threshold"] and T["wind_per_mph"] > 0:
+        a = -min(max(wind - 10, 0) * T["wind_per_mph"], T["wind_cap"])
         adj += a
         notes.append(f"wind {wind:.0f} mph ({a:+.1f})")
-    if (w.get("precip_prob") or 0) >= 60 and (w.get("precip_in") or 0) >= 0.1:
-        adj -= 1.5
-        notes.append("rain/snow likely (-1.5)")
+    if T["precip_adj"] and (w.get("precip_prob") or 0) >= T["precip_prob"] and (w.get("precip_in") or 0) >= 0.1:
+        adj -= T["precip_adj"]
+        notes.append(f"rain/snow likely (-{T['precip_adj']:g})")
     t = w.get("temp_f")
-    if t is not None and t <= 25:
-        adj -= 1.0
-        notes.append(f"{t:.0f}°F (-1.0)")
+    if T["cold_adj"] and t is not None and t <= T["cold_temp"]:
+        adj -= T["cold_adj"]
+        notes.append(f"{t:.0f}°F (-{T['cold_adj']:g})")
     return adj, notes
 
 
@@ -95,6 +96,9 @@ def predict(ctx, spread_model, total_model):
     """ctx keys: home, away, market_line (paper s), market_total, market_home_prob, open_line,
     open_total, kalshi_home_prob, fpi_home_prob, elo (rh, ra, hfa), injuries, starter_qbs,
     rest (home, away), weather, indoor, experts, offers [{book, market, side, point, price}]."""
+    T = tuning.get()
+    WEIGHTS = {k: T[f"w_{k}"] for k in ("market", "kalshi", "espn_fpi", "elo", "experts")}
+    MOMENTUM, MOMENTUM_CAP = T["momentum"], T["momentum_cap"]
     factors = []
     mus = {}
     s = snap(ctx.get("market_line"))
@@ -136,15 +140,16 @@ def predict(ctx, spread_model, total_model):
         mu = expected_margin(rh, ra, hfa)
         parts = [f"Elo {rh:.0f} vs {ra:.0f} -> {mu:+.1f}"]
         qbs = ctx.get("starter_qbs") or {}
-        ih, nh = injury_points(ctx.get("injuries") or [], ctx["home"], qbs.get(ctx["home"]))
-        ia, na = injury_points(ctx.get("injuries") or [], ctx["away"], qbs.get(ctx["away"]))
+        ih, nh = injury_points(ctx.get("injuries") or [], ctx["home"], qbs.get(ctx["home"]), T)
+        ia, na = injury_points(ctx.get("injuries") or [], ctx["away"], qbs.get(ctx["away"]), T)
         inj_notes = {ctx["home"]: nh, ctx["away"]: na}
         if ih or ia:
             mu += ia - ih
             parts.append(f"injuries {ia - ih:+.1f}")
         rest = ctx.get("rest")
         if rest and rest[0] is not None and rest[1] is not None and rest[0] != rest[1]:
-            r = max(-1.0, min(1.0, (rest[0] - rest[1]) * 0.15))
+            cap = T["rest_cap"]
+            r = max(-cap, min(cap, (rest[0] - rest[1]) * T["rest_per_day"]))
             mu += r
             parts.append(f"rest {rest[0]}d vs {rest[1]}d {r:+.1f}")
         mus["elo"] = mu
@@ -165,17 +170,21 @@ def predict(ctx, spread_model, total_model):
         if ats and s is not None:
             h = sum(1 for e in ats if e["pick_team"] == ctx["home"])
             share = (h + 1) / (len(ats) + 2)
-            est += (spread_model.median(s) + (share - 0.5) * 3.0) * len(ats)
+            est += (spread_model.median(s) + (share - 0.5) * T["expert_ats_scale"]) * len(ats)
             wt += len(ats)
             parts.append(f"ATS {h}/{len(ats)} on {ctx['home']}")
         if wt:
             mus["experts"] = est / wt
             factors.append({"key": "experts", "name": "Expert picks", "detail": "; ".join(parts)})
 
+    mus = {k: v for k, v in mus.items() if WEIGHTS[k] > 0} or mus
     if not mus:
         return None
 
-    wsum = sum(WEIGHTS[k] for k in mus)
+    wsum = sum(WEIGHTS[k] for k in mus) or 1.0
+    if not any(WEIGHTS[k] for k in mus):
+        WEIGHTS = {k: 1.0 for k in WEIGHTS}
+        wsum = len(mus)
     mu_hat = sum(WEIGHTS[k] * v for k, v in mus.items()) / wsum
     for f in factors:
         k = f["key"]
@@ -214,7 +223,7 @@ def predict(ctx, spread_model, total_model):
 
     # 7. totals
     tau = snap(ctx.get("market_total"))
-    t_adj, t_notes = weather_total_adjustment(ctx.get("weather"), ctx.get("indoor"))
+    t_adj, t_notes = weather_total_adjustment(ctx.get("weather"), ctx.get("indoor"), T)
     to = snap(ctx.get("open_total"))
     if tau is not None and to is not None and tau != to:
         mv = max(-MOMENTUM_CAP, min(MOMENTUM_CAP, (tau - to) * MOMENTUM))
@@ -262,5 +271,5 @@ def predict(ctx, spread_model, total_model):
     for market, key in (("spreads", "ats"), ("totals", "total"), ("h2h", "ml")):
         b = best(market)
         out[f"{key}_best"] = b
-        out[f"{key}_bet"] = b if b and b["ev"] > MIN_EV else None
+        out[f"{key}_bet"] = b if b and b["ev"] > T["min_ev_books"] else None
     return out

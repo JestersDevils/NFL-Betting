@@ -15,6 +15,7 @@
     <a href="{{ url_for('main.history') }}" class="{{ 'active' if request.endpoint == 'main.history' }}">Results history</a>
     <a href="{{ url_for('main.sources') }}" class="{{ 'active' if request.endpoint == 'main.sources' }}">Sources</a>
     <a href="{{ url_for('main.settings') }}" class="{{ 'active' if request.endpoint == 'main.settings' }}">Settings</a>
+    <a href="{{ url_for('main.tuning_page') }}" class="{{ 'active' if request.endpoint == 'main.tuning_page' }}">Tuning</a>
     {% if trading_enabled %}<a href="{{ url_for('trading.page') }}" class="{{ 'active' if request.endpoint == 'trading.page' }}">Live trading</a>{% endif %}
   </nav>
   <div class="right">

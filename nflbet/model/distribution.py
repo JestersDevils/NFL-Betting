@@ -102,8 +102,9 @@ class LineConditionalModel:
     median equals the line (the book is statistically unbiased there - the paper's majority finding).
     """
 
-    def __init__(self, kind):
+    def __init__(self, kind, bandwidth=BANDWIDTH, min_stratum=MIN_STRATUM, first_season=FIRST_SEASON, ci_gate=True):
         self.kind = kind
+        self.bw, self.min_stratum, self.first_season, self.ci_gate = bandwidth, min_stratum, first_season, ci_gate
         self.strata = {}
         self.recentre = {}   # line -> shift applied so the median equals the line (0 when bias is significant)
         self.ci = {}         # line -> (lo, hi) bootstrap CI of the median
@@ -115,7 +116,7 @@ class LineConditionalModel:
     def fit(self, games):
         by_line, resid = {}, []
         for g in games:
-            if g.get("game_type") != "REG" or g["season"] < FIRST_SEASON:
+            if g.get("game_type") != "REG" or g["season"] < self.first_season:
                 continue
             if self.kind == "spread":
                 line, y = g.get("spread_line"), g.get("result")
@@ -129,19 +130,21 @@ class LineConditionalModel:
         if not resid:
             return self
         span = 40 if self.kind == "spread" else 45
-        self.pooled = KDE(resid, -span, span)
-        lo_ci, hi_ci = bootstrap_median_ci(resid, n_boot=200)
+        self.pooled = KDE(resid, -span, span, bw=self.bw)
+        lo_ci, hi_ci = bootstrap_median_ci(resid, n_boot=200, bw=self.bw)
         self.pooled_shift = 0.0 if not (lo_ci <= 0 <= hi_ci) else -self.pooled.quantile(0.5)
         for line, ys in by_line.items():
-            if len(ys) >= MIN_STRATUM:
+            if len(ys) >= self.min_stratum:
                 # paper: margins on [-40, 40], totals on [10, 90]; widen around the line to keep tails
                 lo, hi = (min(-40, line - span), max(40, line + span)) if self.kind == "spread" \
                     else (min(10, line - span), max(90, line + span))
-                k = KDE(ys, lo, hi)
+                k = KDE(ys, lo, hi, bw=self.bw)
                 self.strata[line] = k
-                ci = bootstrap_median_ci(ys)
+                ci = bootstrap_median_ci(ys, bw=self.bw)
                 self.ci[line] = ci
-                self.recentre[line] = 0.0 if not (ci[0] <= line <= ci[1]) else line - k.quantile(0.5)
+                inside = ci[0] <= line <= ci[1]
+                # ci_gate off: always keep the stratum's raw historical shape (no re-centring)
+                self.recentre[line] = line - k.quantile(0.5) if (inside and self.ci_gate) else 0.0
         self.fitted = True
         return self
 
@@ -151,7 +154,7 @@ class LineConditionalModel:
             return {"n": 0, "pooled": True}
         lo, hi = self.ci[line]
         return {"n": k.n, "pooled": False, "raw_median": k.quantile(0.5), "ci": (lo, hi),
-                "significant": self.recentre[line] == 0.0}
+                "significant": not (lo <= line <= hi)}
 
     # -- distribution for a given market line, optionally shifted by the model's disagreement (delta)
     def cdf(self, x, line, delta=0.0):

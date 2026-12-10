@@ -70,11 +70,17 @@
   <p class="small muted">Line = the model's probability curve (paper's line-conditional distribution shifted by the blended signals). Dots = Kalshi mid prices for every contract on this game. Where a dot sits below the line, YES is cheap per the model; above, NO is cheap. The table below is filtered to this game.</p>
 </div>
 
+<div class="card" id="strat-card">
+  <h2>Strategies <span class="muted small">pick and tune them on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page</span></h2>
+  <div class="scroll"><table id="strat-table"></table></div>
+</div>
+
 <div class="card">
-  <h2>Expected value: every contract <span class="muted small">Kalshi NFL contracts priced with the model. EV = expected profit per $1 staked after the taker fee (Dmochowski Eq. 3, φ = (1 − c − fee)/(c + fee)). Click a column to sort; click a game to chart it.</span></h2>
+  <h2>Expected value: every contract <span class="muted small">Kalshi NFL contracts as priced by each enabled strategy. p = that strategy's win probability; EV = expected profit per $1 staked after fees (Dmochowski Eq. 3, φ = (1 − c − fee)/(c + fee)). Maker rows are resting limit orders and pay the maker fee. Click a column to sort; click a game to chart it.</span></h2>
   <div class="toolbar small"><label><input type="checkbox" id="only-pos"> Only positive EV</label>
     <label><input type="checkbox" id="only-ok"> Only tradeable now</label>
     <label>Game <select id="game-filter"><option value="">All games</option></select></label>
+    <label>Strategy <select id="strat-filter"><option value="">All</option></select></label>
     <label>Market <select id="kind-filter"><option value="">All</option><option value="game">Winner</option><option value="spread">Spread</option><option value="total">Total</option></select></label>
     <span class="muted" id="opp-count"></span></div>
   <div class="scroll"><table id="opp-table"></table></div>
@@ -100,11 +106,10 @@
         <label>Max open per game ($)<input name="max_per_game" type="number" step="0.01" min="0"></label>
         <label>Max total open exposure ($)<input name="max_total" type="number" step="0.01" min="0"></label>
         <label>Daily loss limit ($): halts auto<input name="daily_loss_limit" type="number" step="0.01" min="0"></label>
-        <label>Min EV per $1 (paper rule: &gt; 0)<input name="min_ev" type="number" step="0.005" min="0"></label>
-        <label>Min edge (prob − cost, e.g. 0.03 = 3¢)<input name="min_edge" type="number" step="0.005" min="0"></label>
+        <label>Max drawdown from peak ($): halts auto (0 = off)<input name="max_drawdown" type="number" step="0.01" min="0"></label>
         <label>Max positions per game<input name="max_positions_per_game" type="number" step="1" min="1"></label>
-        <label>Min contract price<input name="min_price" type="number" step="0.01" min="0.01" max="0.99"></label>
-        <label>Max contract price<input name="max_price" type="number" step="0.01" min="0.01" max="0.99"></label>
+        <label>Max bid/ask spread to take ($)<input name="max_spread" type="number" step="0.01" min="0" max="1"></label>
+        <label>Min contract volume<input name="min_volume" type="number" step="1" min="0"></label>
         <label>Stop trading before kickoff (min)<input name="cutoff_min" type="number" step="1" min="0"></label>
         <label>Max model staleness (min)<input name="max_stale_min" type="number" step="1" min="10"></label>
         <label>Paper bankroll ($)<input name="paper_bankroll" type="number" step="1" min="0"></label>
@@ -114,6 +119,7 @@
         <label><input type="checkbox" name="kind_spread" value="1"> Spreads</label>
         <label><input type="checkbox" name="kind_total" value="1"> Totals</label></div>
       <button type="submit">Save limits</button>
+      <p class="small muted">Min EV, min edge and the price band are set per strategy on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page.</p>
     </form>
   </div>
   <div class="card">
@@ -122,7 +128,7 @@
     <p class="small muted">Switch between Paper, Demo and Live, and enter your Kalshi API credentials, in
       <a href="{{ url_for('main.settings') }}">Settings</a>.</p>
     <a class="btn" href="{{ url_for('main.settings') }}">Open Settings</a>
-    <p class="small muted">Orders are immediate-or-cancel limit orders at the shown price; anything not filled at once is cancelled. Auto-trading switches off whenever you change mode. The model is pre-game only: nothing trades inside the kickoff cutoff. This is analysis software, not advice. Kalshi's terms bar some people (e.g. league staff, players) from these markets.</p>
+    <p class="small muted">Taking strategies send immediate-or-cancel limit orders at the shown price; anything not filled at once is cancelled. The maker strategy rests limit orders inside the spread and cancels them on timeout, re-pricing, the kill switch or the kickoff cutoff. Auto-trading switches off whenever you change mode. The model is pre-game only: nothing trades inside the kickoff cutoff. This is analysis software, not advice. Kalshi's terms bar some people (e.g. league staff, players) from these markets.</p>
   </div>
 </div>
 {% endblock %}

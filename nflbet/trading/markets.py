@@ -61,6 +61,26 @@ def fetch_contracts(kinds=("game", "spread", "total")):
     return out
 
 
+def fetch_trades(ticker, min_ts, max_pages=5):
+    """Public trade prints since min_ts (unix seconds) -> [{count, yes_price, taker_side, ts}]."""
+    out, cursor = [], None
+    for _ in range(max_pages):
+        params = {"ticker": ticker, "min_ts": int(min_ts), "limit": 1000}
+        if cursor:
+            params["cursor"] = cursor
+        d, _ = get_json(f"{PUBLIC}/markets/trades", params)
+        for t in d.get("trades", []):
+            n = _f(t.get("count_fp"))
+            if n is None:
+                n = _f(t.get("count")) or 0
+            out.append({"count": n, "yes_price": _px(t, "yes_price"),
+                        "taker_side": (t.get("taker_side") or "").lower(), "ts": t.get("created_time")})
+        cursor = d.get("cursor")
+        if not cursor:
+            break
+    return out
+
+
 def parse_contract(m):
     """-> dict(kind, ticker, event_ticker, team, strike, yes_bid, yes_ask, sizes, time) or None."""
     kind = m["_kind"]

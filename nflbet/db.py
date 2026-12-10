@@ -122,7 +122,27 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, mode TEXT, cash REAL, exposure REAL, equity REAL
 );
 CREATE INDEX IF NOT EXISTS ix_eq ON equity_snapshots(mode, ts);
+
+-- Kalshi touch prices seen on each trading scan (belief-volatility estimates for the maker strategy)
+CREATE TABLE IF NOT EXISTS kalshi_ticks (ts TEXT, ticker TEXT, bid REAL, ask REAL);
+CREATE INDEX IF NOT EXISTS ix_ticks ON kalshi_ticks(ticker, ts);
+
+-- simulated resting (maker) orders in paper mode
+CREATE TABLE IF NOT EXISTS paper_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, strategy TEXT,
+    ticker TEXT, side TEXT, book_side TEXT, api_price REAL, price REAL, count INTEGER,
+    game_id TEXT, kind TEXT, team TEXT, strike REAL, description TEXT, model_p REAL, fee_rate REAL,
+    status TEXT DEFAULT 'resting', closed_at TEXT, trade_order_id INTEGER
+);
 """
+
+MIGRATIONS = [
+    ("trade_orders", "strategy", "TEXT"),
+    ("trade_orders", "order_type", "TEXT"),   # take / make
+    ("trade_orders", "book_side", "TEXT"),
+    ("trade_orders", "api_price", "REAL"),
+    ("paper_positions", "strategy", "TEXT"),
+]
 
 
 def utcnow() -> str:
@@ -144,6 +164,10 @@ def connect():
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
+        for table, col, typ in MIGRATIONS:
+            cols = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 def query(sql, params=()):

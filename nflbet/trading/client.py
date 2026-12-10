@@ -92,6 +92,9 @@ class KalshiClient:
     def orders(self, status="resting"):
         return self._req("GET", "/portfolio/orders", {"status": status, "limit": 200}).get("orders", [])
 
+    def get_order(self, order_id):
+        return self._req("GET", f"/portfolio/orders/{order_id}").get("order", {})
+
     def fills(self, limit=100):
         return self._req("GET", "/portfolio/fills", {"limit": limit}).get("fills", [])
 

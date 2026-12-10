@@ -9,7 +9,7 @@ const cls = v => v > 0 ? "ev-pos" : v < 0 ? "" : "muted";
 const fmtTime = iso => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 
-let chart = null, formFilled = false, last = null;
+let chart = null, formFilled = false, last = null, SNAME = {};
 
 const CSRF = document.querySelector('meta[name="csrf-token"]').content;
 async function post(url, body, json = true) {
@@ -22,6 +22,7 @@ async function post(url, body, json = true) {
 function render(st) {
   last = st;
   const s = st.settings, p = st.portfolio;
+  SNAME = Object.fromEntries(st.strategies.map(x => [x.id, x.name]));
   // banner
   const pill = $("mode-pill");
   pill.textContent = s.mode.toUpperCase();
@@ -68,9 +69,23 @@ function render(st) {
 
   // resting
   $("resting-box").style.display = st.resting.length ? "" : "none";
-  $("rest-table").innerHTML = `<tr><th>Ticker</th><th>Side</th><th class="num">Price</th><th class="num">Remaining</th><th></th></tr>` +
-    st.resting.map(o => `<tr><td>${esc(o.ticker)}</td><td>${esc(o.book_side)}</td><td class="num">${esc(o.yes_price_dollars)}</td>
-      <td class="num">${esc(o.remaining_count_fp)}</td><td><button class="secondary small" data-cancel="${esc(o.order_id)}" data-ticker="${esc(o.ticker)}">Cancel</button></td></tr>`).join("");
+  $("rest-table").innerHTML = `<tr><th>Contract</th><th>Buy</th><th class="num">Price</th><th class="num">Qty</th><th>Strategy</th><th>Placed</th><th></th></tr>` +
+    st.resting.map(o => `<tr><td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${cents(o.price)}</td>
+      <td class="num">${Number(o.count).toFixed(0)}</td><td class="small">${esc(SNAME[o.strategy] || o.strategy)}</td><td class="small">${o.ts ? fmtTime(o.ts) : ""}</td>
+      <td><button class="secondary small" data-cancel="${esc(o.order_id)}" data-ticker="${esc(o.ticker)}">Cancel</button></td></tr>`).join("");
+
+  // strategies summary
+  $("strat-table").innerHTML = `<tr><th>Strategy</th><th>Status</th><th class="num">Candidates now</th><th class="num">Tradeable</th><th class="num">Orders</th><th class="num">Filled</th>` +
+    (s.mode === "paper" ? `<th class="num">Open</th><th class="num">Closed</th><th class="num">P&L</th><th class="num">ROI</th>` : "") + `</tr>` +
+    st.strategies.map(x => { const k = st.strategy_stats[x.id] || {}; const c = st.opportunities.filter(o => o.strategy === x.id);
+      const e = st.strategy_errors[x.id];
+      return `<tr><td>${esc(x.name)}</td><td>${x.enabled ? '<span class="badge good">on</span>' : '<span class="badge neutral">off</span>'}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
+        <td class="num">${x.enabled ? c.length : "–"}</td><td class="num">${x.enabled ? c.filter(o => o.ok).length : "–"}</td>
+        <td class="num">${k.orders ?? 0}</td><td class="num">${k.filled ?? 0}</td>` +
+        (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
+  const sf = $("strat-filter"), scur = sf.value;
+  const sopts = `<option value="">All</option>` + st.strategies.filter(x => x.enabled).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+  if (sf.dataset.opts !== sopts) { sf.innerHTML = sopts; sf.dataset.opts = sopts; sf.value = scur; }
 
   // game filter options
   const sel = $("game-filter"), cur = sel.value;
@@ -81,10 +96,10 @@ function render(st) {
 
   // order log
   $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th>Error</th></tr>` +
-    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}</td>
+    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}</span></td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${o.count}</td>
       <td class="num">${cents(o.price)}</td><td class="num">${o.ev?.toFixed(3) ?? ""}</td>
-      <td><span class="badge ${o.status === "filled" ? "good" : o.status === "partial" ? "warn" : o.status === "unfilled" ? "neutral" : "bad"}">${esc(o.status)}</span></td>
+      <td><span class="badge ${o.status === "filled" ? "good" : ["partial", "resting"].includes(o.status) ? "warn" : ["unfilled", "cancelled", "done"].includes(o.status) ? "neutral" : "bad"}">${esc(o.status)}</span></td>
       <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
       : `<tr><td colspan="12" class="muted">No orders yet in this mode.</td></tr>`);
 
@@ -97,7 +112,7 @@ function render(st) {
   // forms (fill once so polling never overwrites what you're typing)
   if (!formFilled) {
     const f = $("limits-form");
-    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "min_ev", "min_edge", "max_positions_per_game", "min_price", "max_price", "cutoff_min", "max_stale_min", "paper_bankroll"])
+    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll"])
       f.elements[k].value = s[k];
     for (const k of ["game", "spread", "total"]) f.elements["kind_" + k].checked = s.kinds.includes(k);
     formFilled = true;
@@ -107,17 +122,17 @@ function render(st) {
 
 // ---- expected-value table: every contract, sortable -------------------------------------------
 const COLS = [
-  ["matchup", "Game"], ["kickoff", "Kickoff"], ["description", "Contract"], ["side", "Buy"], ["price", "Price", 1],
-  ["p", "Model p", 1], ["edge", "Edge", 1], ["ev", "EV / $1", 1], ["cost", "Order", 1], ["ok", "Status"],
+  ["matchup", "Game"], ["kickoff", "Kickoff"], ["description", "Contract"], ["strategy", "Strategy"], ["side", "Buy"], ["price", "Price", 1],
+  ["p", "p", 1], ["edge", "Edge", 1], ["ev", "EV / $1", 1], ["cost", "Order", 1], ["ok", "Status"],
 ];
 let sortKey = "ev", sortDir = -1;   // highest EV first
 
 function renderOpps() {
   if (!last) return;
   const onlyPos = $("only-pos").checked, onlyOk = $("only-ok").checked;
-  const gf = $("game-filter").value, kf = $("kind-filter").value;
+  const gf = $("game-filter").value, kf = $("kind-filter").value, sf = $("strat-filter").value;
   const rows = last.opportunities.filter(o => (!onlyPos || o.ev > 0) && (!onlyOk || o.ok) &&
-                                              (!gf || o.game_id === gf) && (!kf || o.kind === kf));
+                                              (!gf || o.game_id === gf) && (!kf || o.kind === kf) && (!sf || o.strategy === sf));
   rows.sort((a, b) => {
     let x = a[sortKey], y = b[sortKey];
     if (typeof x === "boolean") { x = +x; y = +y; }
@@ -129,14 +144,15 @@ function renderOpps() {
   const MAX = 600;
   for (const o of rows.slice(0, MAX)) {
     h += `<tr><td><a class="game-link" data-game="${esc(o.game_id)}">${esc(o.matchup)}</a></td><td class="muted small">${fmtTime(o.kickoff)}</td>
-      <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td><b>${o.side}</b></td>
+      <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td>
+      <td class="small" title="${esc(o.why)}">${esc(SNAME[o.strategy] || o.strategy)}${o.order === "make" ? ' <span class="badge neutral">maker</span>' : ""}<br><span class="muted">${esc(o.why)}</span></td><td><b>${o.side}</b></td>
       <td class="num">${cents(o.price)}</td><td class="num">${pct(o.p)}</td><td class="num ${cls(o.edge)}">${(o.edge * 100).toFixed(1)}¢</td>
       <td class="num ${cls(o.ev)}">${o.ev >= 0 ? "+" : ""}${o.ev.toFixed(3)}</td>
       <td class="num">${o.ok ? `${o.count} × ${cents(o.price)}<br><span class="muted small">${money(o.cost)}</span>` : ""}</td>
       <td>${o.ok ? '<span class="badge good">ready</span>' : `<span class="blocked">${esc(o.reason)}</span>`}</td>
-      <td>${o.ok ? `<button class="small" data-trade="${esc(o.ticker)}" data-side="${o.side}" data-desc="${esc(o.description)}" data-cost="${o.cost}">Trade</button>` : ""}</td></tr>`;
+      <td>${o.ok ? `<button class="small" data-trade="${esc(o.ticker)}" data-side="${o.side}" data-strategy="${esc(o.strategy)}" data-make="${o.order === "make" ? 1 : ""}" data-desc="${esc(o.description)}" data-cost="${o.cost}">${o.order === "make" ? "Place" : "Trade"}</button>` : ""}</td></tr>`;
   }
-  if (!rows.length) h += `<tr><td colspan="11" class="muted">No contracts match. The first scan runs at startup and then every cycle.</td></tr>`;
+  if (!rows.length) h += `<tr><td colspan="12" class="muted">No contracts match. The first scan runs at startup and then every cycle.</td></tr>`;
   $("opp-table").innerHTML = h;
   $("opp-count").textContent = `${rows.length} of ${last.opportunities.length} prices` + (rows.length > MAX ? ` (showing top ${MAX}; filter to see more)` : "");
 }
@@ -247,8 +263,9 @@ document.addEventListener("click", async ev => {
     setTimeout(refresh, 4000);
   } else if (t.dataset.trade) {
     const mode = last.settings.mode.toUpperCase();
-    if (!confirm(`${mode}: buy ${t.dataset.side} on "${t.dataset.desc}" for about $${Number(t.dataset.cost || 0).toFixed(2)}?`)) return;
-    const r = await post("/trading/order", { ticker: t.dataset.trade, side: t.dataset.side });
+    const verb = t.dataset.make ? "rest a limit order to buy" : "buy";
+    if (!confirm(`${mode}: ${verb} ${t.dataset.side} on "${t.dataset.desc}" for about $${Number(t.dataset.cost || 0).toFixed(2)}?`)) return;
+    const r = await post("/trading/order", { ticker: t.dataset.trade, side: t.dataset.side, strategy: t.dataset.strategy });
     alert(r.ok ? `Order ${r.order.status}: ${r.order.fill_count ?? 0} filled` : "Not placed: " + r.error);
   } else if (t.dataset.game) {
     showGame(t.dataset.game); return;
@@ -275,7 +292,7 @@ document.addEventListener("click", async ev => {
   } else return;
   refresh();
 });
-for (const id of ["only-pos", "only-ok", "kind-filter"]) $(id).addEventListener("change", renderOpps);
+for (const id of ["only-pos", "only-ok", "kind-filter", "strat-filter"]) $(id).addEventListener("change", renderOpps);
 $("game-filter").addEventListener("change", e => e.target.value ? showGame(e.target.value) : $("game-close").click());
 refresh().then(() => {
   const m = location.hash.match(/^#game=(.+)$/);

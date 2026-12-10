@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Tuning · NFL Lines Lab{% endblock %}
+{% block content %}
+<style>
+  .tune-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap:10px 16px; }
+  .tune-grid label { display:flex; flex-direction:column; font-size:12px; color:var(--text-secondary); gap:3px; }
+  .tune-grid label.changed { color: var(--text-primary); font-weight:600; }
+  .tune-grid .hint { font-size:11px; color:var(--text-secondary); font-weight:400; }
+  fieldset { border:1px solid var(--border); border-radius:8px; padding:10px 12px 12px; margin:0 0 12px; }
+  legend { font-weight:700; padding:0 6px; }
+  .gdesc { font-size:12px; color:var(--text-secondary); margin:0 0 8px; }
+  .strat { border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
+  .strat.on { border:2px solid var(--accent); }
+  .strat-head { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .strat-head h3 { margin:0; font-size:15px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .toc a { margin-right:12px; }
+  details summary { cursor:pointer; font-size:13px; color:var(--text-secondary); margin:6px 0; }
+</style>
+<h1>Tuning</h1>
+<div class="sub">Fine-tune the prediction model and the trading strategies. Changed values are shown in bold. Saving
+  recalculates predictions in the background{% if trading %} and rescans Kalshi{% endif %}. Defaults follow Dmochowski (2023) where the paper gives a value; the rest are heuristics.</div>
+<div class="toc small">{% if trading %}<a href="#strategies">Trading strategies</a>{% endif %}<a href="#model">Model tuning</a></div>
+
+{% if trading %}
+<div class="card" id="strategies">
+  <h2>Trading strategies <span class="muted small">pick any combination. Each one proposes orders, and every order still passes the limits on the Live trading page (stake, exposure, loss limit, kickoff cutoff, kill switch). Mode: <b>{{ mode|upper }}</b></span></h2>
+  <p class="small muted">Applied to every strategy: {{ overlays }} Set the spread, volume and drawdown limits on the <a href="{{ url_for('trading.page') }}">Live trading</a> page.</p>
+  {% for st in strategies %}
+  {% set stt = stats.get(st.id, {}) %}
+  <form class="strat {{ 'on' if st.enabled }}" id="s-{{ st.id }}" method="post" action="{{ url_for('main.save_strategy', sid=st.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="strat-head">
+      <label class="row" style="font-weight:700"><input type="checkbox" name="enabled" value="1" {{ 'checked' if st.enabled }}> Enabled</label>
+      <h3>{{ st.name }}</h3>
+      <span class="badge {{ 'good' if st.order == 'make' else 'neutral' }}">{{ 'maker: resting limit orders' if st.order == 'make' else 'taker: immediate-or-cancel' }}</span>
+      <span class="small muted" style="margin-left:auto">
+        {% if stt %}{{ stt.orders or 0 }} orders, {{ stt.filled or 0 }} filled{% if stt.closed is defined and stt.closed %} · {{ stt.closed }} closed, P&amp;L <b class="{{ 'ev-pos' if (stt.pnl or 0) > 0 }}">{{ '%+.2f'|format(stt.pnl or 0) }}</b>{% if stt.roi is not none %} ({{ '%+.1f'|format(stt.roi * 100) }}%){% endif %}{% endif %}{% if stt.open %} · {{ stt.open }} open{% endif %}
+        {% else %}no orders yet in this mode{% endif %}</span>
+    </div>
+    <p class="small" style="margin:8px 0">{{ st.summary }}<br><span class="muted">Source: {{ st.cite }}</span></p>
+    <details {{ 'open' if st.enabled }}><summary>Parameters</summary>
+    <div class="tune-grid">
+      {% for it in st["items"] %}
+      <label class="{{ 'changed' if it.changed }}">{{ it.label }}
+        <input name="{{ it.key }}" type="number" step="{{ it.step }}" min="{{ it.lo }}" max="{{ it.hi }}" value="{{ it.value }}">
+        <span class="hint">default {{ it.d }}{% if it.help %} · {{ it.help }}{% endif %}</span></label>
+      {% endfor %}
+    </div></details>
+    <div class="row" style="margin-top:10px"><button type="submit">Save</button>
+      <button type="submit" class="secondary" name="reset" value="1" onclick="return confirm('Reset {{ st.name }} to defaults?')">Reset to defaults</button></div>
+  </form>
+  {% endfor %}
+  <p class="small muted">Paper mode simulates maker fills conservatively: a resting bid fills only after the ask drops to it, and a resting ask only after the bid rises to it. Strategy P&amp;L counts positions closed or settled in this mode. A position belongs to the strategy that opened it.
+    These strategies come from published studies of Kalshi as a whole. Their effects are small after fees and were not measured on NFL contracts specifically. Run them in Paper first and compare their P&amp;L here before risking money.</p>
+</div>
+{% endif %}
+
+<div class="card" id="model">
+  <h2>Model tuning <span class="muted small">used by the predictions on This week{% if trading %} and by every strategy that uses the model{% endif %}</span></h2>
+  <form method="post" action="{{ url_for('main.save_tuning') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for g in groups %}
+    <fieldset><legend>{{ g.title }}</legend>
+      {% if g.desc %}<p class="gdesc">{{ g.desc }}</p>{% endif %}
+      <div class="tune-grid">
+        {% for it in g["items"] %}
+        <label class="{{ 'changed' if it.changed }}">{{ it.label }}
+          <input name="{{ it.key }}" type="number" step="{{ it.step }}" min="{{ it.lo }}" max="{{ it.hi }}" value="{{ it.value }}">
+          <span class="hint">default {{ it.d }}{% if it.help %} · {{ it.help }}{% endif %}</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    {% endfor %}
+    <div class="row"><button type="submit">Save model tuning</button></div>
+  </form>
+  <form method="post" action="{{ url_for('main.reset_tuning') }}" style="margin-top:8px" onsubmit="return confirm('Reset all model tuning to defaults?')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary">Reset model tuning to defaults</button></form>
+  <p class="small muted">Prediction rows already locked for games that have kicked off keep the values they were made with. Changing a value in the paper or Elo sections rebuilds the distributions or ratings, which takes about 30 seconds.</p>
+</div>
+{% endblock %}
