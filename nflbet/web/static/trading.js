@@ -11,6 +11,37 @@ function cssVar(n) { return getComputedStyle(document.documentElement).getProper
 
 let chart = null, formFilled = false, last = null, SNAME = {};
 const openPos = new Set();   // positions whose entry details are expanded
+const openExit = new Set();  // positions whose exit-rule editor is open
+
+// ---- take profit / stop loss -----------------------------------------------------------------
+const EXIT_UNIT = { pct: "%", cents: "¢", price: "¢ price" };
+function legText(leg, r) {
+  const [t, v, src] = r;
+  if (t === "off") return `<span class="muted">${leg} off</span>`;
+  const sign = t === "price" ? (leg === "TP" ? "≥ " : "≤ ") : (leg === "TP" ? "+" : "−");
+  return `${leg} ${sign}${Number(v).toFixed(t === "pct" ? 1 : 0).replace(/\.0$/, "")}${EXIT_UNIT[t]}${src === "global" ? ' <span class="muted">(global)</span>' : ""}`;
+}
+function exitText(x) {
+  const e = x.exit;
+  if (!e) return "–";
+  const pend = ["tp", "sl"].filter(l => e.pending && e.pending[l]).map(l => `${l.toUpperCase()} triggered, confirming`);
+  return `${legText("TP", e.tp)}<br>${legText("SL", e.sl)}` + (pend.length ? `<br><span class="badge warn">${pend.join(", ")}</span>` : "");
+}
+function exitEditor(x, key) {
+  const e = x.exit, sel = (leg, r) => {
+    const t = r[2] === "global" ? "global" : r[0];
+    const opts = [["global", "Use global"], ["off", "Off"], ["pct", leg === "tp" ? "% profit" : "% loss"],
+                  ["cents", leg === "tp" ? "¢ rise" : "¢ drop"], ["price", leg === "tp" ? "price ≥ (¢)" : "price ≤ (¢)"]];
+    return `<select data-leg="${leg}_type">${opts.map(([v, l]) => `<option value="${v}" ${v === t ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input data-leg="${leg}_value" type="number" step="0.5" min="0" style="width:80px" value="${r[2] === "global" ? "" : (r[1] ?? "")}">`;
+  };
+  const entry = x.count ? (x.cost / x.count) : null;
+  return `<tr class="entry-detail"><td colspan="11"><div class="small exit-edit" data-key="${esc(key)}" style="display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:4px 0 8px">
+    <label>Take profit ${sel("tp", e.tp)}</label><label>Stop loss ${sel("sl", e.sl)}</label>
+    <button class="small" data-exitsave="${esc(key)}">Save for this position</button>
+    <span class="muted">Now: bid ${cents(e.mark)} · avg entry ${cents(entry)} · ${e.pct != null ? (e.pct >= 0 ? "+" : "−") + Math.abs(e.pct).toFixed(1) + "% after the exit fee" : "no bid"}. "Use global" follows the rule in Limits.</span>
+  </div></td></tr>`;
+}
 
 const CSRF = document.querySelector('meta[name="csrf-token"]').content;
 async function post(url, body, json = true) {
@@ -61,7 +92,8 @@ function render(st) {
     <th title="Expected at entry: the strategy's win probability for the side bought, the average price paid and expected profit per $1">Expected at entry</th>
     <th class="num" title="Model probability for the side held, now">Model p now</th>
     <th class="num" title="Expected profit in $ when the position was opened (count × p − cost − fees)">Exp. P&L</th>
-    <th class="num">Unreal. P&L</th><th></th></tr>`;
+    <th class="num">Unreal. P&L</th>
+    <th title="Automatic take-profit / stop-loss for this position. 'global' = the rule in Limits">Exits</th><th></th></tr>`;
   for (const x of p.positions) {
     const e = x.entry, key = x.ticker + "|" + x.side, open = openPos.has(key);
     const drift = (e && x.model_p != null) ? x.model_p - e.p : null;
@@ -72,11 +104,13 @@ function render(st) {
         <a class="game-link" data-entry="${esc(key)}">${open ? "hide" : "details"}</a>` : `<span class="muted">opened outside the app</span>`}</td>
       <td class="num">${pct(x.model_p)}${drift != null ? `<br><span class="small ${cls(drift)}">${drift >= 0 ? "+" : "−"}${Math.abs(drift * 100).toFixed(1)} pts</span>` : ""}</td>
       <td class="num ${e ? cls(e.exp_pnl) : ""}">${e ? smoney(e.exp_pnl) : "–"}</td>
-      <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}</td>
+      <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}${x.exit && x.exit.pct != null ? `<br><span class="small muted">${x.exit.pct >= 0 ? "+" : "−"}${Math.abs(x.exit.pct).toFixed(1)}% at bid</span>` : ""}</td>
+      <td class="small">${exitText(x)}<br><a class="game-link" data-exitedit="${esc(key)}">${openExit.has(key) ? "cancel" : "exits"}</a></td>
       <td><button class="secondary small" data-close="${esc(x.ticker)}" data-side="${x.side}" data-desc="${esc(x.description || x.ticker)}">Close</button></td></tr>`;
+    if (openExit.has(key)) h += exitEditor(x, key);
     if (e && open) {
       const names = Object.keys(st.signal_names).filter(k => e.signals[k] != null || (x.signals_now || {})[k] != null);
-      h += `<tr class="entry-detail"><td colspan="10"><div class="small" style="padding:4px 0 8px">
+      h += `<tr class="entry-detail"><td colspan="11"><div class="small" style="padding:4px 0 8px">
         <div><b>Reason at entry:</b> ${esc(e.why || "–")}</div>
         <div class="muted">${e.orders} fill${e.orders > 1 ? "s" : ""} · ${Number(e.count).toFixed(0)} contracts · avg ${cents(e.price)} · edge ${(e.edge * 100).toFixed(1)}¢/contract after fees${e.mid != null ? ` · Kalshi YES mid then ${cents(e.mid)}` : ""}</div>
         ${names.length ? `<table style="margin-top:6px; width:auto"><tr><th>Signal (side held)</th><th class="num">At entry</th><th class="num">Now</th><th class="num">Change</th></tr>` +
@@ -88,8 +122,9 @@ function render(st) {
       </div></td></tr>`;
     }
   }
-  if (!p.positions.length) h += `<tr><td colspan="10" class="muted">No open positions.</td></tr>`;
-  $("pos-table").innerHTML = h;
+  if (!p.positions.length) h += `<tr><td colspan="11" class="muted">No open positions.</td></tr>`;
+  // don't wipe an exit editor the user is typing in; the next refresh after they finish will redraw
+  if (!$("pos-table").contains(document.activeElement) || !openExit.size) $("pos-table").innerHTML = h;
   $("close-all-btn").disabled = !p.positions.length;
 
   // resting
@@ -139,8 +174,9 @@ function render(st) {
   // forms (fill once so polling never overwrites what you're typing)
   if (!formFilled) {
     const f = $("limits-form");
-    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll", "kelly_fraction", "sizing"])
+    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll", "kelly_fraction", "sizing", "tp_type", "tp_value", "sl_type", "sl_value", "exit_confirm"])
       f.elements[k].value = s[k];
+    f.elements["exit_in_game"].checked = !!s.exit_in_game;
     for (const k of ["game", "spread", "total"]) f.elements["kind_" + k].checked = s.kinds.includes(k);
     formFilled = true;
   }
@@ -296,6 +332,15 @@ document.addEventListener("click", async ev => {
     if (!confirm(`${mode}: ${verb} ${t.dataset.side} on "${t.dataset.desc}" for about $${Number(t.dataset.cost || 0).toFixed(2)}?`)) return;
     const r = await post("/trading/order", { ticker: t.dataset.trade, side: t.dataset.side, strategy: t.dataset.strategy });
     alert(r.ok ? `Order ${r.order.status}: ${r.order.fill_count ?? 0} filled` : "Not placed: " + r.error);
+  } else if (t.dataset.exitedit) {
+    openExit.has(t.dataset.exitedit) ? openExit.delete(t.dataset.exitedit) : openExit.add(t.dataset.exitedit);
+    document.activeElement && document.activeElement.blur(); render(last); return;
+  } else if (t.dataset.exitsave) {
+    const box = t.closest(".exit-edit"), [ticker, side] = t.dataset.exitsave.split("|"), v = n => box.querySelector(`[data-leg="${n}"]`).value;
+    const r = await post("/trading/exit-rule", { ticker, side, tp_type: v("tp_type"), tp_value: v("tp_value"), sl_type: v("sl_type"), sl_value: v("sl_value") });
+    if (!r.ok) { alert("Not saved: " + r.error); return; }
+    if (r.warning) alert(r.warning);
+    openExit.delete(t.dataset.exitsave); t.blur();
   } else if (t.dataset.entry) {
     openPos.has(t.dataset.entry) ? openPos.delete(t.dataset.entry) : openPos.add(t.dataset.entry);
     render(last); return;

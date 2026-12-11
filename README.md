@@ -152,6 +152,24 @@ Before trading, the strategy checks three things:
 
 The Kalshi mid anchors the pooled number toward the market but never votes. Its mid is always below the ask, so it would always disagree.
 
+### Take profit and stop loss
+
+Open positions can close themselves. The global rule lives under **Limits → Automatic exits**, and **exits** in the Open positions table overrides it for a single position.
+
+Each of take profit and stop loss can be one of:
+- **% of cost:** what selling at the bid would return, after the exit fee, compared with everything paid.
+- **¢ per contract:** the bid compared with your average entry price.
+- **Absolute price (per position only):** for example, sell when the bid reaches 80¢.
+- **Off.**
+
+How exits work:
+- The engine checks positions every cycle, whether or not auto-trading is on, and closes one once its rule has held for the confirmation number of scans.
+- Paper closes at the bid. Demo and live use an immediate-or-cancel reduce-only order within the close slippage, and anything unfilled is retried next cycle.
+- With "keep checking after kickoff" on, exits continue in-game using Kalshi's live bid.
+- The kill switch stops exits too.
+- Exit orders appear in the order log as `take-profit` or `stop-loss`, with the rule that fired.
+- A stop sells at the bid after the move, so on news it can fill well past its level.
+
 ### Expectation at entry
 
 Every order stores what was expected when it was placed: the strategy's probability, EV, edge after fees, the Kalshi mid, its reason, and a snapshot of every signal for the side bought. **Open positions** on the Live trading page show this for each position:

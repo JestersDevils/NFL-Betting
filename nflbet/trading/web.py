@@ -95,6 +95,15 @@ def close_one():
         return jsonify({"ok": False, "error": str(e)}), 400
 
 
+@bp.post("/trading/exit-rule")
+def exit_rule():
+    data = request.get_json(force=True)
+    try:
+        return jsonify({"ok": True, **ENGINE.set_exit_rule(data["ticker"], data["side"], data)})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
 @bp.route("/api/trading/game/<gid>")
 def game_ladder(gid):
     try:

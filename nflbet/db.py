@@ -154,6 +154,13 @@ CREATE TABLE IF NOT EXISTS calib_obs (
     ticker TEXT, event TEXT, kind TEXT, horizon REAL, price REAL, bid REAL, ask REAL, result INTEGER,
     kickoff TEXT, season INTEGER, PRIMARY KEY (ticker, horizon)
 );
+-- per-position take-profit / stop-loss overrides (absent = use the global rule)
+CREATE TABLE IF NOT EXISTS exit_rules (
+    mode TEXT, ticker TEXT, side TEXT,
+    tp_type TEXT, tp_value REAL,              -- type: global / off / pct / cents / price
+    sl_type TEXT, sl_value REAL,
+    updated TEXT, PRIMARY KEY (mode, ticker, side)
+);
 CREATE TABLE IF NOT EXISTS calib_events (event TEXT PRIMARY KEY, status TEXT, ts TEXT);
 """
 

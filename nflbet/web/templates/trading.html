@@ -119,6 +119,20 @@
         <label><input type="checkbox" name="kind_game" value="1"> Game winner</label>
         <label><input type="checkbox" name="kind_spread" value="1"> Spreads</label>
         <label><input type="checkbox" name="kind_total" value="1"> Totals</label></div>
+      <fieldset class="exit-fs"><legend>Automatic exits: global rule for every open position {{ help_q('limits', 'exits') }}</legend>
+        <input type="hidden" name="exit_form" value="1">
+        <div class="form-grid">
+          <label title="{{ setting_tip('limits', 'tp_type') }}">Take profit {{ help_q('limits', 'tp_type') }}<select name="tp_type">
+            <option value="off">Off</option><option value="pct">% profit on cost</option><option value="cents">¢ rise per contract</option></select></label>
+          <label title="{{ setting_tip('limits', 'tp_value') }}">Take profit at (% or ¢) {{ help_q('limits', 'tp_value') }}<input name="tp_value" type="number" step="0.5" min="0"></label>
+          <label title="{{ setting_tip('limits', 'sl_type') }}">Stop loss {{ help_q('limits', 'sl_type') }}<select name="sl_type">
+            <option value="off">Off</option><option value="pct">% loss on cost</option><option value="cents">¢ drop per contract</option></select></label>
+          <label title="{{ setting_tip('limits', 'sl_value') }}">Stop loss at (% or ¢) {{ help_q('limits', 'sl_value') }}<input name="sl_value" type="number" step="0.5" min="0"></label>
+          <label title="{{ setting_tip('limits', 'exit_confirm') }}">Confirm over scans {{ help_q('limits', 'exit_confirm') }}<input name="exit_confirm" type="number" step="1" min="1" max="20"></label>
+          <label class="row" style="flex-direction:row; align-items:center; gap:6px" title="{{ setting_tip('limits', 'exit_in_game') }}"><input type="checkbox" name="exit_in_game" value="1"> Keep checking after kickoff {{ help_q('limits', 'exit_in_game') }}</label>
+        </div>
+        <p class="small muted" style="margin:6px 0 0">Exits are checked every cycle, whether or not auto-trading is on, and sell at the current bid. Set a different rule for any single position in the Open positions table (<b>exits</b>).</p>
+      </fieldset>
       <button type="submit">Save limits</button>
       <p class="small muted">Kelly stake = fraction × (p − cost)/(1 − cost) × equity, never more than the stake above. Betting a fraction λ of Kelly is the same as full Kelly on a belief shrunk toward the market: λ·p + (1−λ)·price (Beygelzimer, Langford &amp; Pennock).</p>
       <p class="small muted">Min EV, min edge and the price band are set per strategy on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page.</p>

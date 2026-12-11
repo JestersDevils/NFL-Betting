@@ -55,7 +55,15 @@ DEFAULTS = {
     "kinds": ["game", "spread", "total"],
     "paper_bankroll": 1000.0,
     "close_slippage": 0.05,    # close-all: accept fills down to (bid - this) / up to (ask + this)
+    # automatic exits for open positions (each position can override these on the Live trading page)
+    "tp_type": "off", "tp_value": 50.0,   # take profit: off / pct (% of cost, after exit fee) / cents (move per contract)
+    "sl_type": "off", "sl_value": 30.0,   # stop loss: same types; the value is the loss, entered as a positive number
+    "exit_confirm": 2,                    # the trigger must hold this many scans in a row (filters one-tick flickers)
+    "exit_in_game": True,                 # keep checking after kickoff while Kalshi still quotes the contract
 }
+
+EXIT_TYPES = ("off", "pct", "cents")            # global rule
+EXIT_TYPES_POS = ("global", "off", "pct", "cents", "price")   # per position: also an absolute price target
 MODES = ("paper", "demo", "live")
 
 
@@ -71,6 +79,9 @@ class Engine:
         self.last_cycle = None
         self.last_error = None
         self._client = {}
+        self.held_quotes = {}     # quotes for held contracts whose game is no longer pre-game (in-game exits)
+        self.exit_hits = {}       # (ticker, side, "tp"/"sl") -> consecutive scans the trigger has held
+        self._held = set()        # tickers held at the last portfolio() call
 
     # ---------------------------------------------------------------- settings
     def settings(self):
@@ -99,6 +110,15 @@ class Engine:
         if form.get("sizing") in ("fixed", "kelly"):
             s["sizing"] = form["sizing"]
         s["kelly_fraction"] = min(max(s["kelly_fraction"], 0.0), 1.0)
+        for leg in ("tp", "sl"):
+            if form.get(f"{leg}_type") in EXIT_TYPES:
+                s[f"{leg}_type"] = form[f"{leg}_type"]
+            if form.get(f"{leg}_value") not in (None, ""):
+                s[f"{leg}_value"] = self._exit_value(s[f"{leg}_type"], float(form[f"{leg}_value"]), leg)
+        if form.get("exit_confirm") not in (None, ""):
+            s["exit_confirm"] = min(max(int(float(form["exit_confirm"])), 1), 20)
+        if "exit_form" in form:
+            s["exit_in_game"] = bool(form.get("exit_in_game"))
         kinds = [k for k in ("game", "spread", "total") if form.get(f"kind_{k}")]
         s["kinds"] = kinds or s["kinds"]
         db.set_meta("trading_settings", s)
@@ -145,7 +165,10 @@ class Engine:
             if res:
                 models[gid] = res
             market[gid] = self._market_only(gid, gctx, ctx)
-        raw = markets.fetch_contracts(tuple(s["kinds"]))
+        held_kinds = {r["kind"] for r in db.query("SELECT DISTINCT kind FROM paper_positions WHERE settled=0")} \
+            if s["mode"] == "paper" else {"game", "spread", "total"} if self._held else set()
+        raw = markets.fetch_contracts(tuple(sorted(set(s["kinds"]) | (held_kinds - {None}))))
+        held_quotes = {}
         poly = {}
         for q in db.query("SELECT * FROM polymarket_quotes WHERE mid IS NOT NULL"):
             poly.setdefault(q["game_id"], []).append(q)
@@ -156,6 +179,12 @@ class Engine:
                 continue
             g = self._match(c, games)
             if not g:
+                if c["ticker"] in self._held:
+                    held_quotes[c["ticker"]] = c
+                continue
+            if c["kind"] not in s["kinds"]:
+                if c["ticker"] in self._held:
+                    held_quotes[c["ticker"]] = c
                 continue
             c["game_id"] = g["id"]
             contracts[c["ticker"]] = c
@@ -174,6 +203,7 @@ class Engine:
         opps.sort(key=lambda o: -o["ev"])
         with self.lock:
             self.opps, self.contracts, self.model_p, self.games = opps, contracts, model_p, games
+            self.held_quotes = held_quotes
             self.strategy_errors = errors
             self.env = env
             self.models = {gid: (models[gid], games[gid]) for gid in models}
@@ -268,6 +298,7 @@ class Engine:
                 value += v
                 positions.append({**r, "mark": mark, "value": v, "pnl": v - r["cost"] - r["fees"]})
             cash = s["paper_bankroll"] + realized - exposure
+            self._held = {p["ticker"] for p in positions}
             return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
                     "realized": realized}
         cl = self.client()
@@ -289,11 +320,15 @@ class Engine:
             positions.append({"ticker": p["ticker"], "side": side, "count": abs(n), "cost": cost, "fees": fees,
                               "mark": mark, "value": v, "pnl": v - cost - fees, "game_id": c.get("game_id"),
                               "description": markets.describe(c, "", "") if c else p["ticker"]})
+        self._held = {p["ticker"] for p in positions}
         return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
                 "realized": None}
 
+    def _quote(self, ticker):
+        return self.contracts.get(ticker) or self.held_quotes.get(ticker)
+
     def _mark(self, ticker, side):
-        c = self.contracts.get(ticker)
+        c = self._quote(ticker)
         if not c:
             return None
         if side == "YES":
@@ -663,6 +698,8 @@ class Engine:
                                                            f"{peak:.2f} since auto-trading was switched on")
             s = self.settings()
             self.manage_resting(s)
+            self.run_exits(s, port)
+            port = self.portfolio()
             placed = 0
             if s["auto"] and not s["killed"]:
                 pending = {"_resting": self.resting(s)}
@@ -697,7 +734,7 @@ class Engine:
         """Exit one position at the touch (paper) or with an IOC reduce-only order (demo/live) priced at most
         `close_slippage` worse than the current best bid/ask. Returns the logged order record."""
         s = self.settings()
-        c = self.contracts.get(pos["ticker"])
+        c = self._quote(pos["ticker"])
         count = int(round(float(pos["count"])))
         rec = {"ts": db.utcnow(), "mode": s["mode"], "source": source, "game_id": pos.get("game_id"),
                "ticker": pos["ticker"], "kind": c["kind"] if c else None,
@@ -740,7 +777,135 @@ class Engine:
                     rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
         cols = ",".join(rec)
         db.execute(f"INSERT INTO trade_orders({cols}) VALUES({','.join('?' * len(rec))})", tuple(rec.values()))
+        if rec["status"] == "filled":
+            db.execute("DELETE FROM exit_rules WHERE mode=? AND ticker=? AND side=?", (s["mode"], pos["ticker"], pos["side"]))
         return rec
+
+    # ---------------------------------------------------------------- take profit / stop loss
+    @staticmethod
+    def _exit_value(kind, v, leg):
+        """Clamp a rule value to something meaningful for its type."""
+        v = abs(float(v))
+        if kind == "pct":
+            return min(max(v, 0.1), 100.0) if leg == "sl" else min(max(v, 0.1), 10000.0)
+        if kind in ("cents", "price"):
+            return min(max(round(v), 1), 99)
+        return v
+
+    def exit_rule(self, s, pos, rules=None):
+        """Effective rule for a position -> {tp: (type, value, source), sl: (...)}; source global / position."""
+        if rules is None:
+            r = db.query_one("SELECT * FROM exit_rules WHERE mode=? AND ticker=? AND side=?",
+                             (s["mode"], pos["ticker"], pos["side"]))
+        else:
+            r = rules.get((pos["ticker"], pos["side"]))
+        out = {}
+        for leg in ("tp", "sl"):
+            t = (r or {}).get(f"{leg}_type") or "global"
+            if t == "global":
+                out[leg] = (s[f"{leg}_type"], s[f"{leg}_value"], "global")
+            else:
+                out[leg] = (t, r[f"{leg}_value"], "position")
+        return out
+
+    def exit_status(self, s, pos, rule):
+        """Where the position stands against its rule. Exit value = the bid you could sell into now."""
+        mark = pos.get("mark")
+        count = float(pos["count"] or 0)
+        basis = (pos["cost"] or 0) + (pos["fees"] or 0)
+        if mark is None or count <= 0 or basis <= 0:
+            return {"mark": mark, "pct": None, "move": None, "tp_hit": False, "sl_hit": False}
+        exit_fee = markets.fee(int(round(count)), mark, self.fee_rates()[0])
+        pct = (count * mark - exit_fee - basis) / basis * 100        # % on money put in, after both fees
+        move = (mark - (pos["cost"] or 0) / count) * 100              # cents per contract vs average entry price
+        hit = {}
+        for leg in ("tp", "sl"):
+            t, v, _ = rule[leg]
+            if t == "pct":
+                hit[leg] = pct >= v if leg == "tp" else pct <= -v
+            elif t == "cents":
+                hit[leg] = move >= v if leg == "tp" else move <= -v
+            elif t == "price":
+                hit[leg] = mark * 100 >= v - 1e-9 if leg == "tp" else mark * 100 <= v + 1e-9
+            else:
+                hit[leg] = False
+        return {"mark": mark, "pct": pct, "move": move, "tp_hit": hit["tp"], "sl_hit": hit["sl"]}
+
+    def _in_game(self, gid):
+        g = db.query_one("SELECT kickoff FROM games WHERE id=?", (gid,)) if gid else None
+        return bool(g) and g["kickoff"] <= db.utcnow()
+
+    def run_exits(self, s, port):
+        """Close positions whose take-profit or stop-loss has held for `exit_confirm` scans in a row.
+        Runs whether or not auto-trading is on (exits only reduce risk); never while the kill switch is on."""
+        if s["killed"]:
+            return []
+        rules = {(r["ticker"], r["side"]): r for r in db.query("SELECT * FROM exit_rules WHERE mode=?", (s["mode"],))}
+        held = {(p["ticker"], p["side"]) for p in port["positions"]}
+        for key in set(rules) - held:                     # positions closed or settled elsewhere
+            db.execute("DELETE FROM exit_rules WHERE mode=? AND ticker=? AND side=?", (s["mode"], *key))
+        done, seen = [], set()
+        for pos in port["positions"]:
+            rule = self.exit_rule(s, pos, rules)
+            if rule["tp"][0] == "off" and rule["sl"][0] == "off":
+                continue
+            if not s.get("exit_in_game", True) and self._in_game(pos.get("game_id")):
+                continue
+            st = self.exit_status(s, pos, rule)
+            for leg, label in (("sl", "stop-loss"), ("tp", "take-profit")):   # stop loss wins if both fire
+                k = (pos["ticker"], pos["side"], leg)
+                seen.add(k)
+                if not st[f"{leg}_hit"]:
+                    self.exit_hits.pop(k, None)
+                    continue
+                self.exit_hits[k] = self.exit_hits.get(k, 0) + 1
+                if self.exit_hits[k] < s.get("exit_confirm", 2):
+                    continue
+                t, v, src = rule[leg]
+                rec = self.close_position(pos, label)
+                level = (f"price {'≥' if leg == 'tp' else '≤'} {v:g}¢" if t == "price" else
+                         f"{'+' if leg == 'tp' else '−'}{v:g}{'%' if t == 'pct' else '¢ per contract'}")
+                db.execute("UPDATE trade_orders SET why=? WHERE id=(SELECT MAX(id) FROM trade_orders)",
+                           (f"{label} ({src} rule {level}): exit at "
+                            f"{(st['mark'] or 0) * 100:.0f}¢, P&L {st['pct']:+.1f}%",))
+                log.info("%s %s %s -> %s", label, pos["ticker"], pos["side"], rec["status"])
+                self.exit_hits.pop(k, None)
+                done.append(rec)
+                break
+        for k in set(self.exit_hits) - seen:
+            self.exit_hits.pop(k, None)
+        return done
+
+    def set_exit_rule(self, ticker, side, form):
+        s = self.settings()
+        pos = next((p for p in self.portfolio()["positions"] if p["ticker"] == ticker and p["side"] == side), None)
+        if not pos:
+            raise ValueError("position not found")
+        vals = {}
+        for leg in ("tp", "sl"):
+            t = form.get(f"{leg}_type") or "global"
+            if t not in EXIT_TYPES_POS:
+                raise ValueError(f"bad {leg} type")
+            v = form.get(f"{leg}_value")
+            if t not in ("global", "off"):
+                if v in (None, ""):
+                    raise ValueError(("Take-profit" if leg == "tp" else "Stop-loss") + " needs a value")
+                v = self._exit_value(t, float(v), leg)
+            else:
+                v = None
+            vals[leg] = (t, v)
+        if vals["tp"][0] == "global" and vals["sl"][0] == "global":
+            db.execute("DELETE FROM exit_rules WHERE mode=? AND ticker=? AND side=?", (s["mode"], ticker, side))
+        else:
+            db.execute("INSERT OR REPLACE INTO exit_rules(mode, ticker, side, tp_type, tp_value, sl_type, sl_value, "
+                       "updated) VALUES(?,?,?,?,?,?,?,?)", (s["mode"], ticker, side, *vals["tp"], *vals["sl"], db.utcnow()))
+        rule = self.exit_rule(s, pos)
+        st = self.exit_status(s, pos, rule)
+        warn = None
+        if st["tp_hit"] or st["sl_hit"]:
+            warn = ("Take-profit" if st["tp_hit"] else "Stop-loss") + " is already met at the current bid: the position " \
+                   f"will be closed within {s.get('exit_confirm', 2)} scans unless you change it."
+        return {"rule": rule, "warning": warn}
 
     def close_one(self, ticker, side):
         with self.lock:
@@ -936,6 +1101,9 @@ class Engine:
             mp = self.model_p.get(p["ticker"])
             p["model_p"] = None if mp is None else (mp if p["side"] == "YES" else 1 - mp)
             p["entry"] = self.entry_expectation(s["mode"], p)
+            rule = self.exit_rule(s, p)
+            p["exit"] = {"tp": rule["tp"], "sl": rule["sl"], **self.exit_status(s, p, rule),
+                         "pending": {leg: self.exit_hits.get((p["ticker"], p["side"], leg), 0) for leg in ("tp", "sl")}}
             p["signals_now"] = self.signals_now(p)
         ours = {r["order_id"]: r for r in pending["_resting"]}
         resting = [{"order_id": r["order_id"], "ticker": r["ticker"], "description": r["description"],
