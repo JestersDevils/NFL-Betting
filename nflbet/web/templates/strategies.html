@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Strategy results · NFL Lines Lab{% endblock %}
+{% block content %}
+<style>
+  .mode-banner { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:12px 16px; border-radius:10px;
+                 border:1px solid var(--border); background:var(--surface-1); margin-bottom:16px; }
+  .mode-banner.live { border:2px solid var(--bad); background:var(--bad-bg); }
+  .mode-banner.demo { border:2px solid var(--warn); }
+  .mode-pill { font-weight:800; letter-spacing:.04em; padding:3px 10px; border-radius:6px; }
+  .mode-pill.paper { background:var(--surface-2); }
+  .mode-pill.demo { background:var(--warn-bg); color:var(--warn); }
+  .mode-pill.live { background:var(--bad); color:#fff; }
+  button.kill { background:var(--bad); }
+  button.small { padding:2px 8px; font-size:12px; }
+  th.sortable { cursor:pointer; user-select:none; }
+  th.sortable:hover { color: var(--text-primary); }
+  th.sorted::after { content: attr(data-arrow); margin-left:4px; }
+  a.game-link { cursor:pointer; }
+  .switch { display:inline-flex; gap:8px; align-items:center; font-weight:600; }
+  .pulse { width:8px; height:8px; border-radius:50%; background:var(--good); display:inline-block; }
+  .ok-row td { }
+  .blocked { color: var(--text-secondary); font-size:12px; }
+  fieldset { border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+  .form-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px 14px; }
+  .form-grid label { display:flex; flex-direction:column; font-size:12px; color:var(--text-secondary); gap:3px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+  .tab { background:var(--surface-1); color:var(--text-primary); border:1px solid var(--border); padding:6px 12px; border-radius:8px; font-weight:600; }
+  .tab.active { border-color:var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+</style>
+<h1>Strategy results</h1>
+<div class="sub">Pick a strategy to see what it is pricing right now, the positions it opened, how its closed trades did, and every order it placed. <span id="mode-note" class="muted"></span></div>
+<div class="tabs" id="strat-tabs"></div>
+
+<div class="card">
+  <h2 id="strat-title" style="margin-bottom:4px">All strategies</h2>
+  <p class="small" id="strat-sub" style="margin-top:0"></p>
+  <div class="tiles" id="strat-tiles" style="margin-bottom:0"></div>
+</div>
+
+{% include "_game_card.html" %}
+
+<div class="card">
+  <h2>Open positions <span class="muted small">opened by this strategy</span></h2>
+  <div class="scroll"><table id="open-table"></table></div>
+</div>
+
+<div class="card" id="closed-card">
+  <h2>Closed and settled trades <span class="muted small">paper mode</span></h2>
+  <div id="pnl-box" style="display:none"><h2 class="small">Cumulative P&amp;L</h2><div class="chart-box"><canvas id="ch-pnl"></canvas></div></div>
+  <div class="scroll"><table id="closed-table"></table></div>
+</div>
+
+<div class="card">
+  <h2>Prices now: expected value <span class="muted small">Kalshi NFL contracts as this strategy prices them. p = that strategy's win probability; EV = expected profit per $1 staked after fees (Dmochowski Eq. 3, φ = (1 − c − fee)/(c + fee)). Maker rows are resting limit orders and pay the maker fee. Click a column to sort; click a game to chart it.</span></h2>
+  <div class="toolbar small"><label><input type="checkbox" id="only-pos"> Only positive EV</label>
+    <label><input type="checkbox" id="only-ok"> Only tradeable now</label>
+    <label>Game <select id="game-filter"><option value="">All games</option></select></label>
+    <label>Market <select id="kind-filter"><option value="">All</option><option value="game">Winner</option><option value="spread">Spread</option><option value="total">Total</option></select></label>
+    <span class="muted" id="opp-count"></span></div>
+  <div class="scroll"><table id="opp-table"></table></div>
+</div>
+
+<div class="card">
+  <h2>Orders <span class="muted small">this mode, newest first</span></h2>
+  <div class="scroll"><table id="orders-table"></table></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='tradecommon.js') }}"></script>
+<script src="{{ url_for('static', filename='strategies.js') }}"></script>
+{% endblock %}

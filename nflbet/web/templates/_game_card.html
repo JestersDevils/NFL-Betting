@@ -1,0 +1,13 @@
+<div class="card" id="game-card" style="display:none">
+  <div class="row" style="display:flex; align-items:center; gap:10px">
+    <h2 style="margin:0" id="game-title">Game</h2><span class="muted small" id="game-sub"></span>
+    <button class="secondary small" id="game-close" style="margin-left:auto">✕ Close chart</button></div>
+  <div class="grid cols-2" style="margin-top:10px">
+    <div><h2 class="small" id="ladder-spread-title">P(home margin &gt; x)</h2><div class="legend" id="lg-ladder-s"></div>
+      <div class="chart-box"><canvas id="ch-ladder-s"></canvas></div></div>
+    <div><h2 class="small">P(total points &gt; x)</h2><div class="legend" id="lg-ladder-t"></div>
+      <div class="chart-box"><canvas id="ch-ladder-t"></canvas></div></div>
+  </div>
+  <p class="small muted">Line = the model's probability curve (paper's line-conditional distribution shifted by the blended signals). Dots = Kalshi mid prices for every contract on this game; triangles = the same contracts on Polymarket (shown for pricing only, never traded). Where a dot sits below the line, YES is cheap per the model; above, NO is cheap. Tables on this page are filtered to this game where they can be.</p>
+</div>
+

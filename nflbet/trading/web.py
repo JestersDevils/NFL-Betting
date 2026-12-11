@@ -16,6 +16,19 @@ def page():
     return render_template("trading.html")
 
 
+@bp.route("/trading/strategies")
+def strategies_page():
+    return render_template("strategies.html")
+
+
+@bp.route("/api/trading/strategy/<sid>")
+def strategy_results(sid):
+    try:
+        return jsonify(ENGINE.strategy_results(sid))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+
+
 @bp.route("/api/trading/state")
 def state():
     return jsonify(ENGINE.state())

@@ -56,33 +56,11 @@
 
 <div class="card"><h2>Equity</h2><div class="chart-box"><canvas id="ch-equity"></canvas></div></div>
 
-<div class="card" id="game-card" style="display:none">
-  <div class="row" style="display:flex; align-items:center; gap:10px">
-    <h2 style="margin:0" id="game-title">Game</h2><span class="muted small" id="game-sub"></span>
-    <button class="secondary small" id="game-close" style="margin-left:auto">✕ Close chart</button></div>
-  <div class="grid cols-2" style="margin-top:10px">
-    <div><h2 class="small" id="ladder-spread-title">P(home margin &gt; x)</h2><div class="legend" id="lg-ladder-s"></div>
-      <div class="chart-box"><canvas id="ch-ladder-s"></canvas></div></div>
-    <div><h2 class="small">P(total points &gt; x)</h2><div class="legend" id="lg-ladder-t"></div>
-      <div class="chart-box"><canvas id="ch-ladder-t"></canvas></div></div>
-  </div>
-  <p class="small muted">Line = the model's probability curve (paper's line-conditional distribution shifted by the blended signals). Dots = Kalshi mid prices for every contract on this game; triangles = the same contracts on Polymarket (shown for pricing only, never traded). Where a dot sits below the line, YES is cheap per the model; above, NO is cheap. The table below is filtered to this game.</p>
-</div>
+{% include "_game_card.html" %}
 
 <div class="card" id="strat-card">
-  <h2>Strategies <span class="muted small">pick and tune them on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page</span></h2>
+  <h2>Strategies <span class="muted small">pick and tune them on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page; prices, results and orders for each one are on <a href="{{ url_for('trading.strategies_page') }}">Strategy results</a></span></h2>
   <div class="scroll"><table id="strat-table"></table></div>
-</div>
-
-<div class="card">
-  <h2>Expected value: every contract <span class="muted small">Kalshi NFL contracts as priced by each enabled strategy. p = that strategy's win probability; EV = expected profit per $1 staked after fees (Dmochowski Eq. 3, φ = (1 − c − fee)/(c + fee)). Maker rows are resting limit orders and pay the maker fee. Click a column to sort; click a game to chart it.</span></h2>
-  <div class="toolbar small"><label><input type="checkbox" id="only-pos"> Only positive EV</label>
-    <label><input type="checkbox" id="only-ok"> Only tradeable now</label>
-    <label>Game <select id="game-filter"><option value="">All games</option></select></label>
-    <label>Strategy <select id="strat-filter"><option value="">All</option></select></label>
-    <label>Market <select id="kind-filter"><option value="">All</option><option value="game">Winner</option><option value="spread">Spread</option><option value="total">Total</option></select></label>
-    <span class="muted" id="opp-count"></span></div>
-  <div class="scroll"><table id="opp-table"></table></div>
 </div>
 
 <div class="card">
@@ -150,5 +128,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='tradecommon.js') }}"></script>
 <script src="{{ url_for('static', filename='trading.js') }}"></script>
 {% endblock %}

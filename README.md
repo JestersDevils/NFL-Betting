@@ -45,6 +45,14 @@ CLI:
 - **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
 - **Sources**: the status of each source, a manual refresh, and the expert articles found.
+- **Strategy results** (trading version): choose **All strategies** or any single strategy. Each view shows:
+  - a summary: prices now, orders, CLV, open positions, and closed P&L with ROI (paper);
+  - the open positions it opened, with the expectation at entry;
+  - its closed and settled trades, with a cumulative P&L chart;
+  - its current expected-value table (sortable, filterable, with Trade buttons and per-game charts);
+  - every order it placed, with the reason.
+
+  The expected-value table moved here from the Live trading page.
 - **Help**: every setting explained: what it does, how it's used and what changing it does. Hovering any setting elsewhere shows a one-line tooltip, and its **?** opens the full entry here.
 - **Settings**: Odds API key and credits, Kalshi live and demo credentials (with a connection test), and the trading mode (Paper / Demo / Live) in the trading version.
 
@@ -136,7 +144,7 @@ Run it in paper and then demo mode long enough to trust it before going live.
 
 Saving re-runs predictions in the background. Changing the Elo or distribution settings rebuilds them, which takes about 30 s. Defaults follow the paper where it gives a value.
 
-**Trading strategies** (trading version) can be switched on in any combination, and each has its own parameters. Every order a strategy proposes still passes the limits above. The Live trading screen shows candidates, orders and paper P&L per strategy, and the EV table can be filtered by strategy.
+**Trading strategies** (trading version) can be switched on in any combination, and each has its own parameters. Every order a strategy proposes still passes the limits above. The Live trading screen summarises candidates, orders and paper P&L per strategy. Each strategy's prices and results are on the Strategy results page.
 
 | Strategy | Idea | Source |
 |---|---|---|

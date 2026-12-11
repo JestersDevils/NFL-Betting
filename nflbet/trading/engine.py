@@ -1136,6 +1136,46 @@ class Engine:
                                                    roi=(r["pnl"] / r["staked"]) if r["staked"] else None)
         return out
 
+    def strategy_results(self, sid):
+        """Everything the Strategy results page shows for one strategy ("all" = every strategy)."""
+        if sid != "all" and sid not in strategies.STRATEGIES:
+            raise ValueError("unknown strategy")
+        s = self.settings()
+        mode = s["mode"]
+        cond, args = ("", ()) if sid == "all" else (" AND COALESCE(strategy, 'ev_model')=?", (sid,))
+        orders = db.query("SELECT * FROM trade_orders WHERE mode=? AND description NOT LIKE 'CLOSE %'" + cond +
+                          " ORDER BY id DESC LIMIT 300", (mode, *args))
+        closed = db.query("SELECT * FROM paper_positions WHERE settled!=0" + cond + " ORDER BY settled_at DESC LIMIT 500",
+                          args) if mode == "paper" else []
+        try:
+            port = self.portfolio()
+        except Exception:  # noqa: BLE001
+            port = {"positions": []}
+        open_pos = []
+        for p in port["positions"]:
+            e = self.entry_expectation(mode, p)
+            owner = (e or {}).get("strategies") or ([p.get("strategy")] if p.get("strategy") else [])
+            if sid == "all" or sid in owner:
+                open_pos.append({**{k: v for k, v in p.items() if k != "book"}, "entry": e})
+        stats = self.strategy_stats(mode)
+        if sid == "all":   # sum across strategies
+            agg = {}
+            for v in stats.values():
+                for k in ("orders", "filled", "open", "closed", "pnl", "clv_n"):
+                    agg[k] = (agg.get(k) or 0) + (v.get(k) or 0)
+            n = agg.get("clv_n") or 0
+            if n:
+                agg["clv"] = sum((v.get("clv") or 0) * (v.get("clv_n") or 0) for v in stats.values()) / n
+                agg["clv_pos"] = sum((v.get("clv_pos") or 0) * (v.get("clv_n") or 0) for v in stats.values()) / n
+            staked = sum(p["cost"] + p["fees"] for p in closed)
+            agg["roi"] = agg.get("pnl", 0) / staked if staked else None
+            st = agg
+        else:
+            st = stats.get(sid, {})
+        spec = strategies.STRATEGIES.get(sid, {})
+        return {"strategy": sid, "mode": mode, "summary": spec.get("summary"), "cite": spec.get("cite"),
+                "stats": st, "orders": orders, "closed": closed, "open": open_pos}
+
     # ---------------------------------------------------------------- UI state
     def state(self):
         s = self.settings()

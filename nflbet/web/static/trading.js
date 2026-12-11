@@ -1,14 +1,4 @@
-// Live trading screen: polls /api/trading/state every 10 s and re-renders.
-const $ = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const money = v => (v === null || v === undefined) ? "–" : (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2);
-const smoney = v => (v === null || v === undefined) ? "–" : (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(2);
-const pct = v => (v === null || v === undefined) ? "–" : (v * 100).toFixed(1) + "%";
-const cents = v => (v === null || v === undefined) ? "–" : (v * 100).toFixed(0) + "¢";
-const cls = v => v > 0 ? "ev-pos" : v < 0 ? "" : "muted";
-const fmtTime = iso => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-
+// Live trading screen: polls /api/trading/state every 10 s and re-renders. Helpers: tradecommon.js
 let chart = null, formFilled = false, last = null, SNAME = {};
 const openPos = new Set();   // positions whose entry details are expanded
 const openExit = new Set();  // positions whose exit-rule editor is open
@@ -37,14 +27,6 @@ function exitEditor(x, key) {
     <button class="small" data-exitsave="${esc(key)}">Save for this position</button>
     <span class="muted">Trade return if closed now: ${e.pct != null ? `<b>${e.pct >= 0 ? "+" : "−"}${Math.abs(e.pct).toFixed(1)}%</b> (${money(e.basis)} paid incl. fees → ${money(e.proceeds)} selling all ${Number(x.count).toFixed(0)} at the ${cents(e.mark)} bid, after the exit fee)` : "no bid to sell into"}. Enter both levels as positive percentages; "Use global" follows the rule in Limits.</span>
   </div></td></tr>`;
-}
-
-const CSRF = document.querySelector('meta[name="csrf-token"]').content;
-async function post(url, body, json = true) {
-  const opts = { method: "POST", headers: { "X-CSRF-Token": CSRF } };
-  if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
-  const r = await fetch(url, opts);
-  return json ? r.json() : r;
 }
 
 function render(st) {
@@ -146,23 +128,12 @@ function render(st) {
     (s.mode === "paper" ? `<th class="num">Open</th><th class="num">Closed</th><th class="num">P&L</th><th class="num">ROI</th>` : "") + `</tr>` +
     st.strategies.map(x => { const k = st.strategy_stats[x.id] || {}; const c = st.opportunities.filter(o => o.strategy === x.id);
       const e = st.strategy_errors[x.id];
-      return `<tr><td>${esc(x.name)}</td><td>${x.enabled ? '<span class="badge good">on</span>' : '<span class="badge neutral">off</span>'}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
+      return `<tr><td><a href="/trading/strategies#s=${x.id}">${esc(x.name)}</a></td><td>${x.enabled ? '<span class="badge good">on</span>' : '<span class="badge neutral">off</span>'}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
         <td class="num">${x.enabled ? c.length : "–"}</td><td class="num">${x.enabled ? c.filter(o => o.ok).length : "–"}</td>
         <td class="num">${k.orders ?? 0}</td><td class="num">${k.filled ?? 0}</td>
         <td class="num ${cls(k.clv)}">${k.clv_n ? (k.clv * 100).toFixed(1) + "¢" : "–"}</td><td class="num ${cls(k.clv_book)}">${k.clv_book != null ? (k.clv_book * 100).toFixed(1) + "¢" : "–"}</td>
         <td class="num">${k.clv_n ? pct(k.clv_pos) + ` <span class="muted small">n=${k.clv_n}</span>` : "–"}</td>` +
         (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
-  const sf = $("strat-filter"), scur = sf.value;
-  const sopts = `<option value="">All</option>` + st.strategies.filter(x => x.enabled).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
-  if (sf.dataset.opts !== sopts) { sf.innerHTML = sopts; sf.dataset.opts = sopts; sf.value = scur; }
-
-  // game filter options
-  const sel = $("game-filter"), cur = sel.value;
-  const games = [...new Map(st.opportunities.map(o => [o.game_id, o])).values()].sort((a, b) => a.kickoff.localeCompare(b.kickoff));
-  const opts = `<option value="">All games</option>` + games.map(o => `<option value="${esc(o.game_id)}">${esc(o.matchup)} · ${fmtTime(o.kickoff)}</option>`).join("");
-  if (sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; sel.value = cur; }
-  renderOpps();
-
   // order log
   $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Error</th></tr>` +
     (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}</span></td>
@@ -188,94 +159,6 @@ function render(st) {
     formFilled = true;
   }
   renderEquity(st.equity);
-}
-
-// ---- expected-value table: every contract, sortable -------------------------------------------
-const COLS = [
-  ["matchup", "Game"], ["kickoff", "Kickoff"], ["description", "Contract"], ["strategy", "Strategy"], ["side", "Buy"], ["price", "Price", 1],
-  ["p", "p", 1], ["book_p", "Books", 1], ["poly_p", "Poly", 1], ["edge", "Edge", 1], ["ev", "EV / $1", 1], ["cost", "Order", 1], ["ok", "Status"],
-];
-let sortKey = "ev", sortDir = -1;   // highest EV first
-
-function renderOpps() {
-  if (!last) return;
-  const onlyPos = $("only-pos").checked, onlyOk = $("only-ok").checked;
-  const gf = $("game-filter").value, kf = $("kind-filter").value, sf = $("strat-filter").value;
-  const rows = last.opportunities.filter(o => (!onlyPos || o.ev > 0) && (!onlyOk || o.ok) &&
-                                              (!gf || o.game_id === gf) && (!kf || o.kind === kf) && (!sf || o.strategy === sf));
-  rows.sort((a, b) => {
-    let x = a[sortKey], y = b[sortKey];
-    if (typeof x === "boolean") { x = +x; y = +y; }
-    if (typeof x === "string") return sortDir * x.localeCompare(y);
-    return sortDir * ((x ?? -Infinity) - (y ?? -Infinity)) || (b.ev - a.ev);
-  });
-  let h = "<tr>" + COLS.map(([k, label, num]) =>
-    `<th class="sortable ${num ? "num" : ""} ${k === sortKey ? "sorted" : ""}" data-sort="${k}" data-arrow="${sortDir < 0 ? "▼" : "▲"}">${label}</th>`).join("") + "<th></th></tr>";
-  const MAX = 600;
-  for (const o of rows.slice(0, MAX)) {
-    h += `<tr><td><a class="game-link" data-game="${esc(o.game_id)}">${esc(o.matchup)}</a></td><td class="muted small">${fmtTime(o.kickoff)}</td>
-      <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td>
-      <td class="small" title="${esc(o.why)}">${esc(SNAME[o.strategy] || o.strategy)}${o.order === "make" ? ' <span class="badge neutral">maker</span>' : ""}<br><span class="muted">${esc(o.why)}</span></td><td><b>${o.side}</b></td>
-      <td class="num">${cents(o.price)}</td><td class="num">${pct(o.p)}</td><td class="num muted">${pct(o.book_p)}</td><td class="num muted">${pct(o.poly_p)}</td><td class="num ${cls(o.edge)}">${(o.edge * 100).toFixed(1)}¢</td>
-      <td class="num ${cls(o.ev)}">${o.ev >= 0 ? "+" : ""}${o.ev.toFixed(3)}</td>
-      <td class="num">${o.ok ? `${o.count} × ${cents(o.price)}<br><span class="muted small">${money(o.cost)}</span>` : ""}</td>
-      <td>${o.ok ? '<span class="badge good">ready</span>' : `<span class="blocked">${esc(o.reason)}</span>`}</td>
-      <td>${o.ok ? `<button class="small" data-trade="${esc(o.ticker)}" data-side="${o.side}" data-strategy="${esc(o.strategy)}" data-make="${o.order === "make" ? 1 : ""}" data-desc="${esc(o.description)}" data-cost="${o.cost}">${o.order === "make" ? "Place" : "Trade"}</button>` : ""}</td></tr>`;
-  }
-  if (!rows.length) h += `<tr><td colspan="14" class="muted">No contracts match. The first scan runs at startup and then every cycle.</td></tr>`;
-  $("opp-table").innerHTML = h;
-  $("opp-count").textContent = `${rows.length} of ${last.opportunities.length} prices` + (rows.length > MAX ? ` (showing top ${MAX}; filter to see more)` : "");
-}
-
-// ---- per-game ladder charts ----------------------------------------------------------------------
-const ladderCharts = {};
-let openGame = null;
-
-function ladderChart(id, legendId, model, kalshi, poly, xLabel, fmtX) {
-  const c1 = cssVar("--series-1"), c2 = cssVar("--series-2"), c3 = cssVar("--series-3"), grid = cssVar("--grid"), text2 = cssVar("--text-secondary");
-  $(legendId).innerHTML = `<span><span class="sw" style="background:${c1}"></span>Model</span>` +
-                          `<span><span class="sw" style="background:${c2}; height:8px; width:8px; border-radius:50%"></span>Kalshi mid price</span>` +
-                          (poly.length ? `<span><span class="sw" style="background:${c3}; height:8px; width:8px; clip-path:polygon(50% 0,100% 100%,0 100%)"></span>Polymarket mid (pricing only)</span>` : "");
-  if (ladderCharts[id]) ladderCharts[id].destroy();
-  ladderCharts[id] = new Chart($(id), {
-    type: "scatter",
-    data: { datasets: [
-      { label: "Model", data: model, showLine: true, borderColor: c1, backgroundColor: c1, borderWidth: 2, pointRadius: 0, pointHoverRadius: 0 },
-      { label: "Kalshi", data: kalshi, borderColor: cssVar("--surface-1"), backgroundColor: c2, borderWidth: 2, pointRadius: 5, pointHoverRadius: 7 },
-      { label: "Polymarket", data: poly, pointStyle: "triangle", borderColor: cssVar("--surface-1"), backgroundColor: c3, borderWidth: 2, pointRadius: 6, pointHoverRadius: 8 },
-    ] },
-    options: {
-      responsive: true, maintainAspectRatio: false, animation: false,
-      plugins: { legend: { display: false },
-        tooltip: { callbacks: { label: c => c.datasetIndex >= 1
-          ? ` ${c.datasetIndex === 1 ? "Kalshi" : "Polymarket"} ${c.raw.label}: ${(c.parsed.y * 100).toFixed(1)}%`
-          : ` Model at ${fmtX(c.parsed.x)}: ${(c.parsed.y * 100).toFixed(1)}%` } } },
-      scales: {
-        x: { type: "linear", title: { display: true, text: xLabel, color: text2 }, grid: { color: grid }, border: { display: false },
-             ticks: { color: text2, callback: v => fmtX(v) } },
-        y: { min: 0, max: 1, grid: { color: grid }, border: { display: false }, ticks: { color: text2, callback: v => (v * 100) + "%" } },
-      },
-    },
-  });
-}
-
-async function showGame(gid) {
-  const r = await fetch("/api/trading/game/" + encodeURIComponent(gid));
-  const d = await r.json();
-  if (d.error) { alert(d.error); return; }
-  openGame = gid;
-  history.replaceState(null, "", "#game=" + encodeURIComponent(gid));
-  $("game-card").style.display = "";
-  $("game-title").textContent = d.matchup;
-  $("game-sub").textContent = `${fmtTime(d.kickoff)} · model: ${d.home} median margin ${d.median_margin >= 0 ? "+" : ""}${d.median_margin.toFixed(1)}` +
-    (d.fair_total ? `, fair total ${d.fair_total.toFixed(1)}` : "") +
-    (d.market_home_spread !== null ? ` · books: ${d.home} ${d.market_home_spread > 0 ? "+" : ""}${d.market_home_spread}, total ${d.market_total ?? "–"}` : "");
-  $("ladder-spread-title").textContent = `P(${d.home} margin > x)  (x < 0 means ${d.away} wins by less than |x|)`;
-  ladderChart("ch-ladder-s", "lg-ladder-s", d.spread_model, d.spread_kalshi, d.spread_poly, `${d.home} margin (points)`, v => (v > 0 ? "+" : "") + v);
-  ladderChart("ch-ladder-t", "lg-ladder-t", d.total_model, d.total_kalshi, d.total_poly, "Total points", v => v);
-  $("game-filter").value = gid;
-  renderOpps();
-  $("game-card").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function renderEquity(points) {
@@ -333,12 +216,6 @@ document.addEventListener("click", async ev => {
   } else if (t.id === "scan-btn") {
     await post("/trading/scan");
     setTimeout(refresh, 4000);
-  } else if (t.dataset.trade) {
-    const mode = last.settings.mode.toUpperCase();
-    const verb = t.dataset.make ? "rest a limit order to buy" : "buy";
-    if (!confirm(`${mode}: ${verb} ${t.dataset.side} on "${t.dataset.desc}" for about $${Number(t.dataset.cost || 0).toFixed(2)}?`)) return;
-    const r = await post("/trading/order", { ticker: t.dataset.trade, side: t.dataset.side, strategy: t.dataset.strategy });
-    alert(r.ok ? `Order ${r.order.status}: ${r.order.fill_count ?? 0} filled` : "Not placed: " + r.error);
   } else if (t.dataset.exitedit) {
     openExit.has(t.dataset.exitedit) ? openExit.delete(t.dataset.exitedit) : openExit.add(t.dataset.exitedit);
     document.activeElement && document.activeElement.blur(); render(last); return;
@@ -353,11 +230,8 @@ document.addEventListener("click", async ev => {
     render(last); return;
   } else if (t.dataset.game) {
     showGame(t.dataset.game); return;
-  } else if (t.dataset.sort) {
-    if (sortKey === t.dataset.sort) sortDir = -sortDir; else { sortKey = t.dataset.sort; sortDir = -1; }
-    renderOpps(); return;
   } else if (t.id === "game-close") {
-    $("game-card").style.display = "none"; openGame = null; history.replaceState(null, "", location.pathname); $("game-filter").value = ""; renderOpps(); return;
+    hideGame(); return;
   } else if (t.id === "close-all-btn") {
     const n = last.portfolio.positions.length, mode = last.settings.mode.toUpperCase();
     if (!confirm(`${mode}: close ALL ${n} open positions now?\n\nAuto-trading will be turned off. Each position is exited at the best bid/ask` +
@@ -376,8 +250,6 @@ document.addEventListener("click", async ev => {
   } else return;
   refresh();
 });
-for (const id of ["only-pos", "only-ok", "kind-filter", "strat-filter"]) $(id).addEventListener("change", renderOpps);
-$("game-filter").addEventListener("change", e => e.target.value ? showGame(e.target.value) : $("game-close").click());
 refresh().then(() => {
   const m = location.hash.match(/^#game=(.+)$/);
   if (m) showGame(decodeURIComponent(m[1]));
