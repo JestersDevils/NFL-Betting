@@ -1,0 +1,38 @@
+"""Build the self-contained NFL Lines Lab executable with PyInstaller (Windows .exe or macOS binary).
+
+    python packaging/build.py            -> dist/NFLLinesLab(.exe)
+
+The same command runs locally (build_exe.bat) and in GitHub Actions (.github/workflows/build.yml).
+User files (.env, data/, keys) are never bundled: they are created next to the executable on first run.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SEP = os.pathsep   # PyInstaller --add-data separator: ';' on Windows, ':' on macOS/Linux
+
+
+def main():
+    data = [("nflbet/web/templates", "nflbet/web/templates"),
+            ("nflbet/web/static", "nflbet/web/static"),
+            ("expert_sources.json", ".")]
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--console",
+            "--name", "NFLLinesLab", "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
+            "--specpath", str(ROOT / "build")]
+    for src, dst in data:
+        args += ["--add-data", f"{ROOT / src}{SEP}{dst}"]
+    args += ["--collect-submodules", "nflbet", "--collect-submodules", "apscheduler", "--copy-metadata", "apscheduler",
+             "--collect-data", "tzdata", "--collect-data", "certifi", "--exclude-module", "tkinter"]
+    if sys.platform == "darwin":
+        args += ["--osx-bundle-identifier", "com.nfllineslab.app"]
+    args.append(str(ROOT / "app_main.py"))
+    print(" ".join(args), flush=True)
+    subprocess.check_call(args, cwd=ROOT)
+    out = ROOT / "dist" / ("NFLLinesLab.exe" if os.name == "nt" else "NFLLinesLab")
+    print(f"\nBuilt {out} ({out.stat().st_size / 1e6:.1f} MB)")
+
+
+if __name__ == "__main__":
+    main()

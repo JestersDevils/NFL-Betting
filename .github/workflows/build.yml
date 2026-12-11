@@ -1,0 +1,88 @@
+# Builds the self-contained NFL Lines Lab app for macOS (Apple Silicon + Intel) and Windows, starts each one as
+# a smoke test, and uploads the zips as workflow artifacts. Pushing a tag like v2.1.0 also publishes them as a
+# GitHub Release (download links on the repo's Releases page).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest        # Apple Silicon (arm64)
+            asset: NFLLinesLab-macOS-AppleSilicon
+          - os: macos-15-intel      # Intel (x86_64)
+            asset: NFLLinesLab-macOS-Intel
+          - os: windows-latest
+            asset: NFLLinesLab-Windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt pyinstaller
+      - name: Build
+        run: python packaging/build.py
+
+      - name: Smoke test (start the app, load pages, stop it)
+        shell: bash
+        run: |
+          mkdir smoke && cp dist/NFLLinesLab* smoke/ && cd smoke
+          export PORT=5070 TRADING_PORT=5071 ENABLE_SCHEDULER=0
+          ./NFLLinesLab* --no-browser > run.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:5071/trading && break; sleep 2; done
+          for u in /trading /trading/strategies /tuning /help/settings /settings /api/trading/state; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5071$u"); echo "$u $code"
+            [ "$code" = "200" ] || { cat run.log; exit 1; }
+          done
+          ls; test -d data && test -f expert_sources.json
+          kill %1 || true
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "pkg/${{ matrix.asset }}"
+          cp dist/NFLLinesLab "pkg/${{ matrix.asset }}/"
+          cp "packaging/mac/Start NFL Lines Lab.command" packaging/mac/README-mac.txt "pkg/${{ matrix.asset }}/"
+          chmod +x "pkg/${{ matrix.asset }}/NFLLinesLab" "pkg/${{ matrix.asset }}/Start NFL Lines Lab.command"
+          codesign --force --sign - "pkg/${{ matrix.asset }}/NFLLinesLab"   # ad-hoc signature (required on Apple Silicon)
+          file "pkg/${{ matrix.asset }}/NFLLinesLab"
+          cd pkg && ditto -c -k --keepParent "${{ matrix.asset }}" "${{ matrix.asset }}.zip"   # keeps the exec bits
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "pkg/${{ matrix.asset }}" | Out-Null
+          Copy-Item dist/NFLLinesLab.exe "pkg/${{ matrix.asset }}/"
+          Compress-Archive -Path "pkg/${{ matrix.asset }}" -DestinationPath "pkg/${{ matrix.asset }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: pkg/${{ matrix.asset }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*.zip
+          generate_release_notes: true

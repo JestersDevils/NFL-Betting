@@ -39,6 +39,23 @@ CLI:
 - **If it's already running,** starting it again just opens the browser.
 - **Windows SmartScreen** may warn the first time, because the exe is unsigned: choose "More info → Run anyway".
 
+## macOS
+
+Two ways to run it on a Mac:
+
+**1. Self-contained app (nothing to install).** Python and every library are built in.
+- Get the build: download `NFLLinesLab-macOS-AppleSilicon.zip` (M1 and later) or `NFLLinesLab-macOS-Intel.zip` from the repo's **Releases** page. You can also take the latest build from **Actions → build → Artifacts**.
+- Allow it once: the app isn't signed with an Apple developer certificate, so macOS blocks it. Run `xattr -dr com.apple.quarantine ~/Downloads/NFLLinesLab-macOS-*` in Terminal, or use System Settings → Privacy & Security → "Open Anyway".
+- Unzip it and double-click **Start NFL Lines Lab.command**. A Terminal window runs the app and your browser opens the trading screen; close the window to stop.
+- Data (`.env`, `data/`) lives in that folder, and Kalshi keys live in `~/.nflbet`. `README-mac.txt` in the zip has the details.
+
+**2. From source, with automatic setup.** Clone or download the repo and double-click **run_mac.command**:
+- The first time, it installs Python 3 if you don't have 3.10 or newer: with Homebrew if present, otherwise the official python.org installer, which asks for your password.
+- It creates a private `.venv`, installs the requirements, and starts the app. Later runs just update and start.
+- It accepts the same options as the exe: `--no-trading`, `--no-browser`.
+
+**How the Mac builds are made.** `.github/workflows/build.yml` builds on GitHub's Apple Silicon and Intel Mac machines, and on Windows, every time code is pushed. Each build is started as a test that loads every page, then zipped with its launcher. Pushing a tag such as `v2.1.0` publishes the zips as a GitHub Release. On a Mac, `build_mac.command` makes the same zip locally.
+
 ## Pages
 
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
