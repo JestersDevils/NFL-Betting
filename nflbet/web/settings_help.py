@@ -60,31 +60,31 @@ LIMITS = {
     "paper_bankroll": ("Starting cash for paper trading.",
                        "Paper equity = this + realised paper P&L − open cost + open positions at their bid. Changing "
                        "it does not erase paper history."),
-    "exits": ("Automatic take-profit and stop-loss for open positions.",
-              "Every cycle (about once a minute, and on Scan now) each open position is valued at the bid you could "
-              "sell into. When its take-profit or stop-loss is met for the confirmation number of scans in a row, "
-              "the app closes it on its own: at the bid in paper, and in demo/live with an immediate-or-cancel "
-              "reduce-only order that accepts at most the close slippage below the bid. Anything unfilled stays open "
-              "and is retried next cycle. Exits run whether or not auto-trading is on, because they only reduce "
-              "risk. They never run while the kill switch is on. The global rule applies to every position; any "
-              "single position can override either leg, or switch it off, from 'exits' in the Open positions table. "
-              "Per-position rules can also use an absolute price target. A per-position rule is forgotten once "
-              "the position is closed."),
-    "tp_type": ("Take profit by % profit on cost, or by ¢ rise per contract (Off = never).",
-                "% profit compares what selling at the bid would return, after the exit fee, with everything paid "
-                "(price + entry fee): +50% means $10 in becomes $15 out. ¢ rise compares the bid with your "
-                "average entry price per contract: +10¢ means bought at 40¢, bid now 50¢. % suits mixed prices; "
-                "¢ is easier to reason about for one contract."),
-    "tp_value": ("The take-profit level: percent for % profit, cents for ¢ rise.",
-                 "A contract can never be worth more than $1, so a 60¢ contract can gain at most about 66% (or 40¢). "
-                 "A target above that will never fire before settlement."),
-    "sl_type": ("Stop loss by % loss on cost, or by ¢ drop per contract (Off = never).",
-                "Same measures as take profit, applied to losses. Enter the loss as a positive number: 30 = close "
-                "at −30%. Kalshi NFL prices can gap on injury news, so a stop sells at the bid after the move, "
-                "which can be well past your level, and close-to-kickoff books can be thin."),
-    "sl_value": ("The stop-loss level: percent for % loss, cents for ¢ drop.",
-                 "Tight stops on binary contracts tend to sell at the worst moment: prices wander a lot before the "
-                 "game resolves. Keep it wide, or rely on position size and the exposure limits instead."),
+    "exits": ("Automatic take-profit and stop-loss on the % return of each whole trade.",
+              "Every cycle (about once a minute, and on Scan now) each open position's return is worked out as if "
+              "it were closed now: selling every contract at the bid, minus the exit fee, against everything paid "
+              "for those contracts including entry fees. When the return reaches the take-profit or falls to the "
+              "stop-loss for the confirmation number of scans in a row, the app closes the whole position on its "
+              "own: at the bid in paper, and in demo/live with an immediate-or-cancel reduce-only order that "
+              "accepts at most the close slippage below the bid. Anything unfilled stays open and is retried next "
+              "cycle. Exits run whether or not auto-trading is on, because they only reduce risk; they never run "
+              "while the kill switch is on. The global rule applies to every position; any single position can "
+              "override either leg, or switch it off, from 'exits' in the Open positions table. A per-position "
+              "rule is forgotten once the position is closed."),
+    "tp_type": ("On: close the trade when its % return reaches the take-profit level. Off: never.",
+                "Return is on the trade as a whole, not per contract: $10 paid (price + fees) that would sell for "
+                "$15 after the exit fee is +50%. Several fills in the same contract count as one trade."),
+    "tp_value": ("Take-profit level in % return on the trade, e.g. 50 = close at +50%.",
+                 "A contract can never be worth more than $1, so the most a trade can return is about "
+                 "(1 − price) ÷ price: a 60¢ contract can gain about 66%, a 20¢ contract about 400%. A level above "
+                 "that never fires before settlement."),
+    "sl_type": ("On: close the trade when its % return falls to the stop-loss level. Off: never.",
+                "Same return as take profit. Kalshi NFL prices can gap on injury news or in-game swings, and a stop "
+                "sells at the bid after the move, so the realised loss can be well past the level."),
+    "sl_value": ("Stop-loss level in % return on the trade, entered as a positive number: 30 = close at −30%.",
+                 "At most 100. Tight stops on binary contracts tend to sell at the worst moment, because prices "
+                 "wander a lot before the game resolves. Keep it wide, or rely on position size and the exposure "
+                 "limits instead."),
     "exit_confirm": ("How many scans in a row the trigger must hold before closing.",
                      "1 = act on the first scan that meets the rule. 2 or more filters a one-tick dip or spike in a "
                      "thin book, at the cost of a minute or so of delay per extra scan."),
@@ -360,8 +360,8 @@ def sections():
                   "min_volume": "Min contract volume", "cutoff_min": "Stop trading before kickoff (min)",
                   "max_stale_min": "Max model staleness (min)", "paper_bankroll": "Paper bankroll ($)",
                   "kinds": "Markets", "exits": "Automatic exits (take profit / stop loss)",
-                  "tp_type": "Take profit", "tp_value": "Take profit at (% or ¢)", "sl_type": "Stop loss",
-                  "sl_value": "Stop loss at (% or ¢)", "exit_confirm": "Confirm over scans",
+                  "tp_type": "Take profit", "tp_value": "Take profit at + (% return)", "sl_type": "Stop loss",
+                  "sl_value": "Stop loss at − (% return)", "exit_confirm": "Confirm over scans",
                   "exit_in_game": "Keep checking after kickoff"}
     out = [{"id": "limits", "title": "Live trading: limits and sizing", "where": "Live trading page → Limits",
             "intro": "Apply to every strategy and to manual trades. Strategy thresholds are checked first; these "

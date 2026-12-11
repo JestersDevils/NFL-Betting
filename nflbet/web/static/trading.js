@@ -14,12 +14,10 @@ const openPos = new Set();   // positions whose entry details are expanded
 const openExit = new Set();  // positions whose exit-rule editor is open
 
 // ---- take profit / stop loss -----------------------------------------------------------------
-const EXIT_UNIT = { pct: "%", cents: "¢", price: "¢ price" };
 function legText(leg, r) {
   const [t, v, src] = r;
-  if (t === "off") return `<span class="muted">${leg} off</span>`;
-  const sign = t === "price" ? (leg === "TP" ? "≥ " : "≤ ") : (leg === "TP" ? "+" : "−");
-  return `${leg} ${sign}${Number(v).toFixed(t === "pct" ? 1 : 0).replace(/\.0$/, "")}${EXIT_UNIT[t]}${src === "global" ? ' <span class="muted">(global)</span>' : ""}`;
+  if (t !== "pct") return `<span class="muted">${leg} off</span>`;
+  return `${leg} ${leg === "TP" ? "+" : "−"}${Number(v).toFixed(1).replace(/\.0$/, "")}%${src === "global" ? ' <span class="muted">(global)</span>' : ""}`;
 }
 function exitText(x) {
   const e = x.exit;
@@ -30,16 +28,14 @@ function exitText(x) {
 function exitEditor(x, key) {
   const e = x.exit, sel = (leg, r) => {
     const t = r[2] === "global" ? "global" : r[0];
-    const opts = [["global", "Use global"], ["off", "Off"], ["pct", leg === "tp" ? "% profit" : "% loss"],
-                  ["cents", leg === "tp" ? "¢ rise" : "¢ drop"], ["price", leg === "tp" ? "price ≥ (¢)" : "price ≤ (¢)"]];
+    const opts = [["global", "Use global"], ["off", "Off"], ["pct", leg === "tp" ? "+% return" : "−% return"]];
     return `<select data-leg="${leg}_type">${opts.map(([v, l]) => `<option value="${v}" ${v === t ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input data-leg="${leg}_value" type="number" step="0.5" min="0" style="width:80px" value="${r[2] === "global" ? "" : (r[1] ?? "")}">`;
   };
-  const entry = x.count ? (x.cost / x.count) : null;
   return `<tr class="entry-detail"><td colspan="12"><div class="small exit-edit" data-key="${esc(key)}" style="display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:4px 0 8px">
     <label>Take profit ${sel("tp", e.tp)}</label><label>Stop loss ${sel("sl", e.sl)}</label>
     <button class="small" data-exitsave="${esc(key)}">Save for this position</button>
-    <span class="muted">Now: bid ${cents(e.mark)} · avg entry ${cents(entry)} · ${e.pct != null ? (e.pct >= 0 ? "+" : "−") + Math.abs(e.pct).toFixed(1) + "% after the exit fee" : "no bid"}. "Use global" follows the rule in Limits.</span>
+    <span class="muted">Trade return if closed now: ${e.pct != null ? `<b>${e.pct >= 0 ? "+" : "−"}${Math.abs(e.pct).toFixed(1)}%</b> (${money(e.basis)} paid incl. fees → ${money(e.proceeds)} selling all ${Number(x.count).toFixed(0)} at the ${cents(e.mark)} bid, after the exit fee)` : "no bid to sell into"}. Enter both levels as positive percentages; "Use global" follows the rule in Limits.</span>
   </div></td></tr>`;
 }
 
@@ -108,7 +104,7 @@ function render(st) {
         <a class="game-link" data-entry="${esc(key)}">${open ? "hide" : "details"}</a>` : `<span class="muted">opened outside the app</span>`}</td>
       <td class="num">${pct(x.model_p)}${drift != null ? `<br><span class="small ${cls(drift)}">${drift >= 0 ? "+" : "−"}${Math.abs(drift * 100).toFixed(1)} pts</span>` : ""}</td>
       <td class="num ${e ? cls(e.exp_pnl) : ""}">${e ? smoney(e.exp_pnl) : "–"}</td>
-      <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}${x.exit && x.exit.pct != null ? `<br><span class="small muted">${x.exit.pct >= 0 ? "+" : "−"}${Math.abs(x.exit.pct).toFixed(1)}% at bid</span>` : ""}</td>
+      <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}${x.exit && x.exit.pct != null ? `<br><span class="small muted">${x.exit.pct >= 0 ? "+" : "−"}${Math.abs(x.exit.pct).toFixed(1)}% trade return if closed</span>` : ""}</td>
       <td class="num ${cls(x.total_pnl)}" title="unrealised ${smoney(x.pnl)} + realised ${smoney(x.realized || 0)} − fees ${money(x.fees || 0)}">${smoney(x.total_pnl)}<br><span class="small muted">${x.realized ? "realised " + smoney(x.realized) + " · " : ""}fees ${money(x.fees || 0)}</span></td>
       <td class="small">${exitText(x)}<br><a class="game-link" data-exitedit="${esc(key)}">${openExit.has(key) ? "cancel" : "exits"}</a></td>
       <td><button class="secondary small" data-close="${esc(x.ticker)}" data-side="${x.side}" data-desc="${esc(x.description || x.ticker)}">Close</button></td></tr>`;

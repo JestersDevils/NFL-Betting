@@ -167,20 +167,17 @@ The Kalshi mid anchors the pooled number toward the market but never votes. Its 
 
 ### Take profit and stop loss
 
-Open positions can close themselves. The global rule lives under **Limits → Automatic exits**, and **exits** in the Open positions table overrides it for a single position.
+Open positions can close themselves when their **% return on the whole trade** reaches a level. Return is what selling every contract at the bid would bring in, after the exit fee, compared with everything paid for them, entry fees included. It's not a per-contract measure, and several fills in one contract count as one trade.
 
-Each of take profit and stop loss can be one of:
-- **% of cost:** what selling at the bid would return, after the exit fee, compared with everything paid.
-- **¢ per contract:** the bid compared with your average entry price.
-- **Absolute price (per position only):** for example, sell when the bid reaches 80¢.
-- **Off.**
+- **Setting levels:** take profit +50 closes when $10 in would come out as $15. Stop loss 30 closes at −30%, when $10 would come out as $7.
+- **Where to set them:** the global rule is under **Limits → Automatic exits**. **exits** in the Open positions table overrides either leg for a single position, or switches it off.
 
 How exits work:
-- The engine checks positions every cycle, whether or not auto-trading is on, and closes one once its rule has held for the confirmation number of scans.
+- The engine checks every cycle, whether or not auto-trading is on, and closes the whole position once the rule has held for the confirmation number of scans.
 - Paper closes at the bid. Demo and live use an immediate-or-cancel reduce-only order within the close slippage, and anything unfilled is retried next cycle.
-- With "keep checking after kickoff" on, exits continue in-game using Kalshi's live bid.
+- With "keep checking after kickoff" on, exits continue in-game.
 - The kill switch stops exits too.
-- Exit orders appear in the order log as `take-profit` or `stop-loss`, with the rule that fired.
+- Exit orders appear in the order log as `take-profit` or `stop-loss`, with the trade's return, money in and money out.
 - A stop sells at the bid after the move, so on news it can fill well past its level.
 
 ### Position P&L
@@ -190,7 +187,7 @@ All P&L figures are for the **whole position**, not per contract. They match how
 - **Unrealised P&L:** value minus the cost basis of the contracts held. This is what Kalshi shows for an open position.
 - **Total P&L:** unrealised, plus P&L already realised on contracts sold in the same market, minus every fee paid in that market.
 
-The bid (what selling right now would get) is shown under the value. Take profit and stop loss use the bid, because that's the price an exit gets.
+The bid (what selling right now would get) is shown under the value. Take profit and stop loss measure the trade's return at the bid, because that's what closing would actually get.
 
 ### Expectation at entry
 

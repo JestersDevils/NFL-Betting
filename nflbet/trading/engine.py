@@ -56,14 +56,15 @@ DEFAULTS = {
     "paper_bankroll": 1000.0,
     "close_slippage": 0.05,    # close-all: accept fills down to (bid - this) / up to (ask + this)
     # automatic exits for open positions (each position can override these on the Live trading page)
-    "tp_type": "off", "tp_value": 50.0,   # take profit: off / pct (% of cost, after exit fee) / cents (move per contract)
-    "sl_type": "off", "sl_value": 30.0,   # stop loss: same types; the value is the loss, entered as a positive number
+    # % return on the whole trade: (sell everything at the bid - exit fee - what was paid incl. fees) / what was paid
+    "tp_type": "off", "tp_value": 50.0,   # take profit: off / pct  (+50 = close at +50% return)
+    "sl_type": "off", "sl_value": 30.0,   # stop loss: off / pct    (30 = close at -30% return; entered positive)
     "exit_confirm": 2,                    # the trigger must hold this many scans in a row (filters one-tick flickers)
     "exit_in_game": True,                 # keep checking after kickoff while Kalshi still quotes the contract
 }
 
-EXIT_TYPES = ("off", "pct", "cents")            # global rule
-EXIT_TYPES_POS = ("global", "off", "pct", "cents", "price")   # per position: also an absolute price target
+EXIT_TYPES = ("off", "pct")                      # global rule
+EXIT_TYPES_POS = ("global", "off", "pct")        # per position
 MODES = ("paper", "demo", "live")
 
 
@@ -845,10 +846,8 @@ class Engine:
     def _exit_value(kind, v, leg):
         """Clamp a rule value to something meaningful for its type."""
         v = abs(float(v))
-        if kind == "pct":
+        if kind == "pct":   # a loss can't exceed 100% of what was paid
             return min(max(v, 0.1), 100.0) if leg == "sl" else min(max(v, 0.1), 10000.0)
-        if kind in ("cents", "price"):
-            return min(max(round(v), 1), 99)
         return v
 
     def exit_rule(self, s, pos, rules=None):
@@ -861,34 +860,31 @@ class Engine:
         out = {}
         for leg in ("tp", "sl"):
             t = (r or {}).get(f"{leg}_type") or "global"
+            if t not in EXIT_TYPES_POS:     # retired per-contract types (cents / price)
+                t = "global"
             if t == "global":
-                out[leg] = (s[f"{leg}_type"], s[f"{leg}_value"], "global")
+                g = s[f"{leg}_type"] if s[f"{leg}_type"] in EXIT_TYPES else "off"
+                out[leg] = (g, s[f"{leg}_value"], "global")
             else:
                 out[leg] = (t, r[f"{leg}_value"], "position")
         return out
 
     def exit_status(self, s, pos, rule):
-        """Where the position stands against its rule. Exit value = the bid you could sell into now."""
+        """% return on the whole trade if it were closed now: proceeds from selling every contract at the bid,
+        minus the exit fee, against everything paid for the contracts held (cost + their entry fees)."""
         mark = pos.get("mark")
         count = float(pos["count"] or 0)
         basis = (pos["cost"] or 0) + (pos.get("held_fees", pos["fees"]) or 0)
         if mark is None or count <= 0 or basis <= 0:
-            return {"mark": mark, "pct": None, "move": None, "tp_hit": False, "sl_hit": False}
+            return {"mark": mark, "pct": None, "proceeds": None, "basis": basis, "tp_hit": False, "sl_hit": False}
         exit_fee = markets.fee(int(round(count)), mark, self.fee_rates()[0])
-        pct = (count * mark - exit_fee - basis) / basis * 100        # % on money put in, after both fees
-        move = (mark - (pos["cost"] or 0) / count) * 100              # cents per contract vs average entry price
+        proceeds = count * mark - exit_fee
+        pct = (proceeds - basis) / basis * 100
         hit = {}
         for leg in ("tp", "sl"):
             t, v, _ = rule[leg]
-            if t == "pct":
-                hit[leg] = pct >= v if leg == "tp" else pct <= -v
-            elif t == "cents":
-                hit[leg] = move >= v if leg == "tp" else move <= -v
-            elif t == "price":
-                hit[leg] = mark * 100 >= v - 1e-9 if leg == "tp" else mark * 100 <= v + 1e-9
-            else:
-                hit[leg] = False
-        return {"mark": mark, "pct": pct, "move": move, "tp_hit": hit["tp"], "sl_hit": hit["sl"]}
+            hit[leg] = t == "pct" and (pct >= v if leg == "tp" else pct <= -v)
+        return {"mark": mark, "pct": pct, "proceeds": proceeds, "basis": basis, "tp_hit": hit["tp"], "sl_hit": hit["sl"]}
 
     def _in_game(self, gid):
         g = db.query_one("SELECT kickoff FROM games WHERE id=?", (gid,)) if gid else None
@@ -922,11 +918,10 @@ class Engine:
                     continue
                 t, v, src = rule[leg]
                 rec = self.close_position(pos, label)
-                level = (f"price {'≥' if leg == 'tp' else '≤'} {v:g}¢" if t == "price" else
-                         f"{'+' if leg == 'tp' else '−'}{v:g}{'%' if t == 'pct' else '¢ per contract'}")
                 db.execute("UPDATE trade_orders SET why=? WHERE id=(SELECT MAX(id) FROM trade_orders)",
-                           (f"{label} ({src} rule {level}): exit at "
-                            f"{(st['mark'] or 0) * 100:.0f}¢, P&L {st['pct']:+.1f}%",))
+                           (f"{label} ({src} rule {'+' if leg == 'tp' else '−'}{v:g}% return): trade return "
+                            f"{st['pct']:+.1f}% (${st['basis']:.2f} in, ${st['proceeds']:.2f} out at "
+                            f"{(st['mark'] or 0) * 100:.0f}¢ bid)",))
                 log.info("%s %s %s -> %s", label, pos["ticker"], pos["side"], rec["status"])
                 self.exit_hits.pop(k, None)
                 done.append(rec)
