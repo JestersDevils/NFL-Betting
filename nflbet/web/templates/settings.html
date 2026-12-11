@@ -18,7 +18,7 @@
 
 {% if trading %}
 <div class="card">
-  <h2>Trading mode</h2>
+  <h2>Trading mode {{ help_q('settings', 'mode') }}</h2>
   <form method="post" action="{{ url_for('main.set_trading_mode') }}" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="mode-opt {{ 'current' if tmode.mode == 'paper' }}" style="flex-direction:row; color:var(--text-primary)">
@@ -38,7 +38,7 @@
   </form>
 </div>
 {% else %}
-<div class="card"><h2>Trading mode</h2><div class="muted">Trading runs in the trading version only: start <code>run_trading.bat</code> and open Settings there. You can still save Kalshi credentials below.</div></div>
+<div class="card"><h2>Trading mode {{ help_q('settings', 'mode') }}</h2><div class="muted">Trading runs in the trading version only: start <code>run_trading.bat</code> and open Settings there. You can still save Kalshi credentials below.</div></div>
 {% endif %}
 
 <div class="grid cols-2">
@@ -52,8 +52,8 @@
     </div>
     <form method="post" action="{{ url_for('main.set_kalshi', env=k.env) }}" enctype="multipart/form-data" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>API key ID<input name="key_id" placeholder="{{ 'Leave blank to keep current' if k.key_id else 'e.g. a952bcbe-ec3b-4b5b-…' }}" autocomplete="off"></label>
-      <label>Private key: upload the .pem file Kalshi gave you<input type="file" name="pem_file" accept=".pem,.key,.txt"></label>
+      <label title="{{ setting_tip('settings', 'key_id') }}">API key ID {{ help_q('settings', 'key_id') }}<input name="key_id" placeholder="{{ 'Leave blank to keep current' if k.key_id else 'e.g. a952bcbe-ec3b-4b5b-…' }}" autocomplete="off"></label>
+      <label title="{{ setting_tip('settings', 'private_key') }}">{{ help_q('settings', 'private_key') }} Private key: upload the .pem file Kalshi gave you<input type="file" name="pem_file" accept=".pem,.key,.txt"></label>
       <label>…or paste it<textarea name="pem_text" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;…&#10;-----END RSA PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea></label>
       <div class="row"><button type="submit">Save</button></div>
     </form>
@@ -72,9 +72,9 @@
   <div class="small" style="margin-bottom:10px">{% if odds_tail %}<span class="badge good">Saved</span> key …{{ odds_tail }}{% if usage.remaining %} · credits remaining <b>{{ usage.remaining }}</b>, used {{ usage.used }}{% endif %}{% else %}<span class="badge neutral">Not set</span> Get a key at <a href="https://the-odds-api.com" target="_blank" rel="noopener">the-odds-api.com</a>.{% endif %}</div>
   <form method="post" action="{{ url_for('main.set_key') }}" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>API key<input name="key" type="password" placeholder="{{ 'Leave blank to keep current' if odds_tail else 'Paste key' }}" autocomplete="off"></label>
-    <label>Regions (us, us2, uk, eu, au)<input name="ODDS_API_REGIONS" value="{{ cfg.ODDS_API_REGIONS }}"></label>
-    <label>Pull odds every (minutes)<input name="ODDS_API_INTERVAL_MINUTES" type="number" min="30" value="{{ cfg.ODDS_API_INTERVAL_MINUTES }}"></label>
+    <label title="{{ setting_tip('settings', 'odds_key') }}">API key {{ help_q('settings', 'odds_key') }}<input name="key" type="password" placeholder="{{ 'Leave blank to keep current' if odds_tail else 'Paste key' }}" autocomplete="off"></label>
+    <label title="{{ setting_tip('settings', 'regions') }}">Regions (us, us2, uk, eu, au) {{ help_q('settings', 'regions') }}<input name="ODDS_API_REGIONS" value="{{ cfg.ODDS_API_REGIONS }}"></label>
+    <label title="{{ setting_tip('settings', 'interval') }}">Pull odds every (minutes) {{ help_q('settings', 'interval') }}<input name="ODDS_API_INTERVAL_MINUTES" type="number" min="30" value="{{ cfg.ODDS_API_INTERVAL_MINUTES }}"></label>
     <div style="align-self:end"><button type="submit">Save</button></div>
   </form>
   <p class="small muted">Each pull costs (3 markets × regions) credits. The free plan has 500 per month; one region every 360 min uses about 360.</p>

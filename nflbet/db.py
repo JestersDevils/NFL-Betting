@@ -169,6 +169,10 @@ MIGRATIONS = [
     ("trade_orders", "close_book_p", "REAL"),  # sportsbook probability (bought side) at kickoff
     ("trade_orders", "clv", "REAL"),           # close_mid - entry price  ($ per contract)
     ("trade_orders", "clv_book", "REAL"),      # close_book_p - entry price
+    ("trade_orders", "edge", "REAL"),          # expectation at entry: p - all-in cost per contract
+    ("trade_orders", "why", "TEXT"),           # the strategy's reason text
+    ("trade_orders", "signals", "TEXT"),       # JSON {model, books, poly, market, flow} for the side bought
+    ("trade_orders", "entry_mid", "REAL"),     # Kalshi mid (YES) when placed
     ("predictions", "ats_close", "REAL"),      # closing consensus number for the picked ATS side
     ("predictions", "ats_clv", "REAL"),        # points of closing-line value
     ("predictions", "total_close", "REAL"),

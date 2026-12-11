@@ -10,6 +10,7 @@ const fmtTime = iso => new Date(iso).toLocaleString(undefined, { month: "short",
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 
 let chart = null, formFilled = false, last = null, SNAME = {};
+const openPos = new Set();   // positions whose entry details are expanded
 
 const CSRF = document.querySelector('meta[name="csrf-token"]').content;
 async function post(url, body, json = true) {
@@ -55,15 +56,39 @@ function render(st) {
   $("t-npos").textContent = p.positions.length;
   $("t-real").textContent = p.realized !== null && p.realized !== undefined ? `realized ${smoney(p.realized)}` : "";
 
-  // positions
-  let h = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Cost</th><th class="num">Mark</th><th class="num">Model p</th><th class="num">Unreal. P&L</th><th></th></tr>`;
+  // positions, with what was expected when each was opened
+  let h = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Cost</th><th class="num">Mark</th>
+    <th title="Expected at entry: the strategy's win probability for the side bought, the average price paid and expected profit per $1">Expected at entry</th>
+    <th class="num" title="Model probability for the side held, now">Model p now</th>
+    <th class="num" title="Expected profit in $ when the position was opened (count × p − cost − fees)">Exp. P&L</th>
+    <th class="num">Unreal. P&L</th><th></th></tr>`;
   for (const x of p.positions) {
+    const e = x.entry, key = x.ticker + "|" + x.side, open = openPos.has(key);
+    const drift = (e && x.model_p != null) ? x.model_p - e.p : null;
     h += `<tr><td>${x.game_id ? `<a class="game-link" data-game="${esc(x.game_id)}">${esc(x.description || x.ticker)}</a>` : esc(x.description || x.ticker)}<br><span class="muted small">${esc(x.ticker)}</span></td><td>${x.side}</td>
       <td class="num">${Number(x.count).toFixed(0)}</td><td class="num">${money(x.cost)}</td><td class="num">${cents(x.mark)}</td>
-      <td class="num">${pct(x.model_p)}</td><td class="num ${cls(x.pnl)}">${smoney(x.pnl)}</td>
+      <td class="small">${e ? `p <b>${pct(e.p)}</b> @ ${cents(e.price)} · EV <span class="${cls(e.ev)}">${e.ev != null ? (e.ev >= 0 ? "+" : "") + (e.ev * 100).toFixed(1) + "%" : "–"}</span><br>
+        <span class="muted">${esc(e.strategies.map(k => SNAME[k] || k).join(", "))} · ${fmtTime(e.ts)}</span>
+        <a class="game-link" data-entry="${esc(key)}">${open ? "hide" : "details"}</a>` : `<span class="muted">opened outside the app</span>`}</td>
+      <td class="num">${pct(x.model_p)}${drift != null ? `<br><span class="small ${cls(drift)}">${drift >= 0 ? "+" : "−"}${Math.abs(drift * 100).toFixed(1)} pts</span>` : ""}</td>
+      <td class="num ${e ? cls(e.exp_pnl) : ""}">${e ? smoney(e.exp_pnl) : "–"}</td>
+      <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}</td>
       <td><button class="secondary small" data-close="${esc(x.ticker)}" data-side="${x.side}" data-desc="${esc(x.description || x.ticker)}">Close</button></td></tr>`;
+    if (e && open) {
+      const names = Object.keys(st.signal_names).filter(k => e.signals[k] != null || (x.signals_now || {})[k] != null);
+      h += `<tr class="entry-detail"><td colspan="10"><div class="small" style="padding:4px 0 8px">
+        <div><b>Reason at entry:</b> ${esc(e.why || "–")}</div>
+        <div class="muted">${e.orders} fill${e.orders > 1 ? "s" : ""} · ${Number(e.count).toFixed(0)} contracts · avg ${cents(e.price)} · edge ${(e.edge * 100).toFixed(1)}¢/contract after fees${e.mid != null ? ` · Kalshi YES mid then ${cents(e.mid)}` : ""}</div>
+        ${names.length ? `<table style="margin-top:6px; width:auto"><tr><th>Signal (side held)</th><th class="num">At entry</th><th class="num">Now</th><th class="num">Change</th></tr>` +
+          names.map(k => { const a = e.signals[k], n = (x.signals_now || {})[k], d = (a != null && n != null) ? n - a : null;
+            return `<tr><td>${esc(st.signal_names[k])}</td><td class="num">${pct(a)}</td><td class="num">${pct(n)}</td>
+              <td class="num ${d != null ? cls(d) : ""}">${d != null ? (d >= 0 ? "+" : "−") + Math.abs(d * 100).toFixed(1) + " pts" : "–"}</td></tr>`; }).join("") +
+          `<tr><td>Price (cost of side)</td><td class="num">${cents(e.price)}</td><td class="num">${cents(x.mark)}</td><td class="num">${(x.mark != null) ? ((x.mark - e.price >= 0 ? "+" : "−") + Math.abs((x.mark - e.price) * 100).toFixed(0) + "¢") : "–"}</td></tr></table>`
+          : `<div class="muted">No signal snapshot for this order (placed before snapshots were recorded).</div>`}
+      </div></td></tr>`;
+    }
   }
-  if (!p.positions.length) h += `<tr><td colspan="8" class="muted">No open positions.</td></tr>`;
+  if (!p.positions.length) h += `<tr><td colspan="10" class="muted">No open positions.</td></tr>`;
   $("pos-table").innerHTML = h;
   $("close-all-btn").disabled = !p.positions.length;
 
@@ -271,6 +296,9 @@ document.addEventListener("click", async ev => {
     if (!confirm(`${mode}: ${verb} ${t.dataset.side} on "${t.dataset.desc}" for about $${Number(t.dataset.cost || 0).toFixed(2)}?`)) return;
     const r = await post("/trading/order", { ticker: t.dataset.trade, side: t.dataset.side, strategy: t.dataset.strategy });
     alert(r.ok ? `Order ${r.order.status}: ${r.order.fill_count ?? 0} filled` : "Not placed: " + r.error);
+  } else if (t.dataset.entry) {
+    openPos.has(t.dataset.entry) ? openPos.delete(t.dataset.entry) : openPos.add(t.dataset.entry);
+    render(last); return;
   } else if (t.dataset.game) {
     showGame(t.dataset.game); return;
   } else if (t.dataset.sort) {

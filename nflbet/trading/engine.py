@@ -15,6 +15,7 @@ Safety model
     own thresholds, and every one passes the shared limits here.
 """
 import logging
+import json
 import threading
 import time
 import uuid
@@ -174,6 +175,7 @@ class Engine:
         with self.lock:
             self.opps, self.contracts, self.model_p, self.games = opps, contracts, model_p, games
             self.strategy_errors = errors
+            self.env = env
             self.models = {gid: (models[gid], games[gid]) for gid in models}
         return opps
 
@@ -205,11 +207,10 @@ class Engine:
         for q in quotes:
             if q["kind"] != c["kind"]:
                 continue
-            if c["kind"] == "game" and q["team"] == c["team"]:
-                return q["mid"]
-            if c["kind"] == "spread" and q["team"] == c["team"] and abs((q["strike"] or 0) - c["strike"]) < 1e-6:
-                return q["mid"]
-            if c["kind"] == "total" and abs((q["strike"] or 0) - c["strike"]) < 1e-6:
+            if (c["kind"] == "game" and q["team"] == c["team"]) or \
+                    (c["kind"] == "spread" and q["team"] == c["team"] and abs((q["strike"] or 0) - c["strike"]) < 1e-6) or \
+                    (c["kind"] == "total" and abs((q["strike"] or 0) - c["strike"]) < 1e-6):
+                c["poly_at"] = q["fetched_at"]
                 return q["mid"]
         return None
 
@@ -404,7 +405,9 @@ class Engine:
         rec = {"ts": db.utcnow(), "mode": mode, "source": source, "game_id": o["game_id"], "ticker": o["ticker"],
                "kind": o["kind"], "description": o["description"], "side": o["side"], "count": count,
                "price": o["price"], "model_p": o["p"], "ev": o["ev"], "strategy": o.get("strategy", "ev_model"),
-               "order_type": "make" if make else "take", "book_side": o["book_side"], "api_price": o["api_price"]}
+               "order_type": "make" if make else "take", "book_side": o["book_side"], "api_price": o["api_price"],
+               "edge": o.get("edge"), "why": o.get("why"), "entry_mid": o.get("mid"),
+               "signals": json.dumps(o["signals"]) if o.get("signals") else None}
         c = self.contracts.get(o["ticker"], {})
         if mode == "paper" and make:
             rec.update(status="resting", fill_count=0, client_order_id=f"paper-{uuid.uuid4().hex[:12]}")
@@ -844,6 +847,57 @@ class Engine:
         return self.save_settings(auto=False)
 
     @staticmethod
+    def entry_expectation(mode, pos):
+        """What was expected when this position was opened: the filled buy orders since the last close of the
+        same contract/side, aggregated (fill-weighted). None if it was opened outside the app."""
+        last_close = db.query_one(
+            "SELECT MAX(ts) AS ts FROM trade_orders WHERE mode=? AND ticker=? AND side=? AND description LIKE 'CLOSE %' "
+            "AND status IN ('filled','partial')", (mode, pos["ticker"], pos["side"]))["ts"]
+        since = last_close or ""
+        if mode == "paper":
+            settled = db.query_one("SELECT MAX(settled_at) AS ts FROM paper_positions WHERE ticker=? AND side=? "
+                                   "AND settled!=0", (pos["ticker"], pos["side"]))["ts"]
+            since = max(since, settled or "")
+        rows = db.query("SELECT * FROM trade_orders WHERE mode=? AND ticker=? AND side=? AND ts>? "
+                        "AND status IN ('filled','partial') AND description NOT LIKE 'CLOSE %' ORDER BY ts",
+                        (mode, pos["ticker"], pos["side"], since))
+        rows = [r for r in rows if r["model_p"] is not None]
+        if not rows:
+            return None
+        n = cost = fees = exp = 0.0
+        for r in rows:
+            k = float(r["fill_count"] if r["fill_count"] is not None else r["count"] or 0)
+            px = r["avg_price"] if r["avg_price"] is not None else r["price"]
+            n += k
+            cost += k * px
+            fees += r["fees"] or 0
+            exp += k * r["model_p"]
+        if n <= 0:
+            return None
+        last = rows[-1]
+        try:
+            sig = json.loads(last["signals"]) if last["signals"] else {}
+        except ValueError:
+            sig = {}
+        return {
+            "ts": rows[0]["ts"], "orders": len(rows), "count": n,
+            "strategies": sorted({r["strategy"] or "ev_model" for r in rows}),
+            "p": exp / n, "price": cost / n,                       # expected win probability, avg price paid
+            "ev": exp / (cost + fees) - 1 if cost + fees > 0 else None,   # expected profit per $1 at entry
+            "edge": exp / n - (cost + fees) / n,                   # p - all-in cost per contract
+            "exp_pnl": exp - cost - fees,                          # expected profit in $ at entry
+            "mid": last["entry_mid"], "why": last["why"], "signals": sig,
+        }
+
+    def signals_now(self, pos):
+        c = self.contracts.get(pos["ticker"])
+        env = getattr(self, "env", None)
+        if not c or not env or c.get("game_id") not in env.get("games", {}):
+            return {}
+        sig = strategies.signals(c, env)
+        return {k: round(v if pos["side"] == "YES" else 1 - v, 4) for k, v in sig.items()}
+
+    @staticmethod
     def strategy_stats(mode):
         out = {}
         for r in db.query("SELECT COALESCE(strategy, 'ev_model') AS st, COUNT(*) AS n, "
@@ -881,6 +935,8 @@ class Engine:
         for p in port["positions"]:
             mp = self.model_p.get(p["ticker"])
             p["model_p"] = None if mp is None else (mp if p["side"] == "YES" else 1 - mp)
+            p["entry"] = self.entry_expectation(s["mode"], p)
+            p["signals_now"] = self.signals_now(p)
         ours = {r["order_id"]: r for r in pending["_resting"]}
         resting = [{"order_id": r["order_id"], "ticker": r["ticker"], "description": r["description"],
                     "side": r["side"], "price": r["price"], "count": r["count"] - (r.get("fill_count") or 0),
@@ -907,6 +963,7 @@ class Engine:
             "opportunities": opps, "resting": resting,
             "strategies": [{"id": v["id"], "name": v["name"], "enabled": v["enabled"], "order": v["order"]}
                            for v in strategies.view()],
+            "signal_names": strategies.SIGNAL_NAMES,
             "strategy_stats": self.strategy_stats(s["mode"]), "strategy_errors": self.strategy_errors,
             "orders": db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT 50", (s["mode"],)),
             "equity": db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 2000",

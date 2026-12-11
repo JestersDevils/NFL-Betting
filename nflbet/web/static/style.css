@@ -80,3 +80,19 @@ details summary::marker { color: var(--text-secondary); }
 .method code { background: var(--surface-2); padding: 1px 4px; border-radius: 4px; color: var(--text-primary); }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; width: 90px; display: inline-block; vertical-align: middle; }
 .bar > span { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+
+/* setting help: "?" next to labels, and the /help/settings page */
+.help-q { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%;
+  border: 1px solid var(--border); color: var(--text-secondary); font-size: 10px; font-weight: 700; text-decoration: none;
+  vertical-align: 1px; margin-left: 2px; cursor: help; }
+.help-q:hover { color: var(--accent); border-color: var(--accent); }
+.help-toc { columns: 3 220px; font-size: 13px; }
+.help-toc a { display: block; margin-bottom: 4px; }
+.help-item { padding: 10px 0; border-top: 1px solid var(--border); scroll-margin-top: 70px; }
+.help-item:target { background: var(--surface-2); outline: 2px solid var(--accent); border-radius: 6px; padding: 10px; }
+.help-item h3 { margin: 0 0 4px; font-size: 14px; }
+.help-item .tip { font-weight: 500; margin: 0 0 4px; }
+.help-item .detail { color: var(--text-secondary); margin: 0; }
+/* inside stacked form labels, pin the "?" to the label's top-right corner instead of its own line */
+.tune-grid label, .form-grid label { position: relative; padding-right: 20px; }
+.tune-grid label > .help-q, .form-grid label > .help-q { position: absolute; top: 0; right: 0; margin: 0; }

@@ -32,6 +32,7 @@ CLI:
 - **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
 - **Sources**: the status of each source, a manual refresh, and the expert articles found.
+- **Help**: every setting explained: what it does, how it's used and what changing it does. Hovering any setting elsewhere shows a one-line tooltip, and its **?** opens the full entry here.
 - **Settings**: Odds API key and credits, Kalshi live and demo credentials (with a connection test), and the trading mode (Paper / Demo / Live) in the trading version.
 
 ## Data sources
@@ -131,6 +132,33 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 | Passive maker quotes | Rest limit orders inside the spread below fair value and pay the maker fee only when filled. Required edge widens with the contract's logit-space belief volatility; quoting pauses after jumps | Bürgi, Deng & Whelan (takers lose far more than makers); Becker (2026); Dalen, *Toward Black-Scholes for Prediction Markets* (2025) |
 | Sportsbook leads Kalshi | Use only the de-vigged sportsbook consensus (and the paper's F at the consensus line) as the leading price; buy Kalshi when it lags by more than the gap | Ng, Peng, Tao & Zhou, *Price Discovery and Trading in Modern Prediction Markets* (SSRN) |
 | Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
+| Combined signals | Pools the model, sportsbook, Polymarket, calibrated-Kalshi and (optionally) order-flow probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
+
+### Combined signals
+
+Each signal gives its own probability that the contract pays out:
+- the EV model;
+- the de-vigged sportsbook consensus;
+- the matching Polymarket mid;
+- the Kalshi mid, after the calibration study's correction;
+- large-trade order flow, which is optional.
+
+The pooled probability is the weighted average of their log-odds, and a weight of 0 drops a signal. Sportsbook and Polymarket prices are used only if they are fresher than the age limit.
+
+Before trading, the strategy checks three things:
+- **Min signals present:** how many signals must have data for the contract.
+- **Min agree:** how many signals must each put the side's probability above the all-in cost.
+- **Max disagree:** how many may put it below the price.
+
+The Kalshi mid anchors the pooled number toward the market but never votes. Its mid is always below the ask, so it would always disagree.
+
+### Expectation at entry
+
+Every order stores what was expected when it was placed: the strategy's probability, EV, edge after fees, the Kalshi mid, its reason, and a snapshot of every signal for the side bought. **Open positions** on the Live trading page show this for each position:
+- p and price at entry, EV, and expected P&L in dollars;
+- how the model probability has moved since, next to the unrealised P&L.
+
+**details** opens the reason and a table of each signal at entry against now. If a position was built over several fills, the figures are averaged, weighted by fill. Positions opened outside the app show "opened outside the app".
 
 ### Closing-line value (CLV)
 

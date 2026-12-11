@@ -47,15 +47,14 @@
   <div class="tile"><div class="label">Open positions</div><div class="value" id="t-npos">–</div><div class="note" id="t-real"></div></div>
 </div>
 
-<div class="grid cols-2">
-  <div class="card"><h2>Equity</h2><div class="chart-box"><canvas id="ch-equity"></canvas></div></div>
-  <div class="card">
-    <h2>Open positions</h2>
-    <div class="scroll"><table id="pos-table"><tr><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Cost</th><th class="num">Mark</th><th class="num">Model p</th><th class="num">Unreal. P&L</th><th></th></tr></table></div>
-    <div id="resting-box" style="display:none"><h2 style="margin-top:14px">Resting orders</h2>
-      <table id="rest-table"></table></div>
-  </div>
+<div class="card">
+  <h2>Open positions <span class="muted small">with the expectation when each was placed</span></h2>
+  <div class="scroll"><table id="pos-table"><tr><th>Contract</th></tr></table></div>
+  <div id="resting-box" style="display:none"><h2 style="margin-top:14px">Resting orders</h2>
+    <table id="rest-table"></table></div>
 </div>
+
+<div class="card"><h2>Equity</h2><div class="chart-box"><canvas id="ch-equity"></canvas></div></div>
 
 <div class="card" id="game-card" style="display:none">
   <div class="row" style="display:flex; align-items:center; gap:10px">
@@ -98,25 +97,25 @@
 
 <div class="grid cols-2">
   <div class="card">
-    <h2>Limits (enforced on every order)</h2>
+    <h2>Limits (enforced on every order) <a class="small" href="{{ url_for('main.help_page') }}#limits" target="_blank" rel="noopener">explain all settings</a></h2>
     <form method="post" action="{{ url_for('trading.settings') }}" id="limits-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="form-grid">
-        <label>Stake per trade ($): the cap when sizing by Kelly<input name="stake" type="number" step="0.01" min="0"></label>
-        <label>Sizing<select name="sizing"><option value="fixed">Fixed stake</option><option value="kelly">Fractional Kelly on equity</option></select></label>
-        <label>Kelly fraction (0.25 = quarter Kelly)<input name="kelly_fraction" type="number" step="0.05" min="0" max="1"></label>
-        <label>Max open per game ($)<input name="max_per_game" type="number" step="0.01" min="0"></label>
-        <label>Max total open exposure ($)<input name="max_total" type="number" step="0.01" min="0"></label>
-        <label>Daily loss limit ($): halts auto<input name="daily_loss_limit" type="number" step="0.01" min="0"></label>
-        <label>Max drawdown from peak ($): halts auto (0 = off)<input name="max_drawdown" type="number" step="0.01" min="0"></label>
-        <label>Max positions per game<input name="max_positions_per_game" type="number" step="1" min="1"></label>
-        <label>Max bid/ask spread to take ($)<input name="max_spread" type="number" step="0.01" min="0" max="1"></label>
-        <label>Min contract volume<input name="min_volume" type="number" step="1" min="0"></label>
-        <label>Stop trading before kickoff (min)<input name="cutoff_min" type="number" step="1" min="0"></label>
-        <label>Max model staleness (min)<input name="max_stale_min" type="number" step="1" min="10"></label>
-        <label>Paper bankroll ($)<input name="paper_bankroll" type="number" step="1" min="0"></label>
+        <label title="{{ setting_tip('limits', 'stake') }}">Stake per trade ($): the cap when sizing by Kelly {{ help_q('limits', 'stake') }}<input name="stake" type="number" step="0.01" min="0"></label>
+        <label title="{{ setting_tip('limits', 'sizing') }}">Sizing {{ help_q('limits', 'sizing') }}<select name="sizing"><option value="fixed">Fixed stake</option><option value="kelly">Fractional Kelly on equity</option></select></label>
+        <label title="{{ setting_tip('limits', 'kelly_fraction') }}">Kelly fraction (0.25 = quarter Kelly) {{ help_q('limits', 'kelly_fraction') }}<input name="kelly_fraction" type="number" step="0.05" min="0" max="1"></label>
+        <label title="{{ setting_tip('limits', 'max_per_game') }}">Max open per game ($) {{ help_q('limits', 'max_per_game') }}<input name="max_per_game" type="number" step="0.01" min="0"></label>
+        <label title="{{ setting_tip('limits', 'max_total') }}">Max total open exposure ($) {{ help_q('limits', 'max_total') }}<input name="max_total" type="number" step="0.01" min="0"></label>
+        <label title="{{ setting_tip('limits', 'daily_loss_limit') }}">Daily loss limit ($): halts auto {{ help_q('limits', 'daily_loss_limit') }}<input name="daily_loss_limit" type="number" step="0.01" min="0"></label>
+        <label title="{{ setting_tip('limits', 'max_drawdown') }}">Max drawdown from peak ($): halts auto (0 = off) {{ help_q('limits', 'max_drawdown') }}<input name="max_drawdown" type="number" step="0.01" min="0"></label>
+        <label title="{{ setting_tip('limits', 'max_positions_per_game') }}">Max positions per game {{ help_q('limits', 'max_positions_per_game') }}<input name="max_positions_per_game" type="number" step="1" min="1"></label>
+        <label title="{{ setting_tip('limits', 'max_spread') }}">Max bid/ask spread to take ($) {{ help_q('limits', 'max_spread') }}<input name="max_spread" type="number" step="0.01" min="0" max="1"></label>
+        <label title="{{ setting_tip('limits', 'min_volume') }}">Min contract volume {{ help_q('limits', 'min_volume') }}<input name="min_volume" type="number" step="1" min="0"></label>
+        <label title="{{ setting_tip('limits', 'cutoff_min') }}">Stop trading before kickoff (min) {{ help_q('limits', 'cutoff_min') }}<input name="cutoff_min" type="number" step="1" min="0"></label>
+        <label title="{{ setting_tip('limits', 'max_stale_min') }}">Max model staleness (min) {{ help_q('limits', 'max_stale_min') }}<input name="max_stale_min" type="number" step="1" min="10"></label>
+        <label title="{{ setting_tip('limits', 'paper_bankroll') }}">Paper bankroll ($) {{ help_q('limits', 'paper_bankroll') }}<input name="paper_bankroll" type="number" step="1" min="0"></label>
       </div>
-      <div style="margin:10px 0" class="small">Markets:
+      <div style="margin:10px 0" class="small" title="{{ setting_tip('limits', 'kinds') }}">Markets {{ help_q('limits', 'kinds') }}:
         <label><input type="checkbox" name="kind_game" value="1"> Game winner</label>
         <label><input type="checkbox" name="kind_spread" value="1"> Spreads</label>
         <label><input type="checkbox" name="kind_total" value="1"> Totals</label></div>

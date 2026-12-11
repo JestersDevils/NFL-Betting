@@ -1,0 +1,359 @@
+"""Explanations for every setting in the app.
+
+One place for the text: `tip()` gives the short hover tooltip shown next to each input, and the /help page
+renders the detailed explanation of every setting, grouped by the page it lives on. Labels and defaults are
+read from the registries (model tuning, strategies, trading limits) so they cannot drift from the inputs.
+
+Each entry: key -> (tip, detail). `tip` is one sentence; `detail` says what the setting does, how the code
+uses it, and what raising or lowering it changes.
+"""
+from ..model import tuning
+
+# ------------------------------------------------------------------ Live trading: limits & sizing
+LIMITS = {
+    "stake": ("Most you spend on one trade, fees included. With Kelly sizing this is the cap.",
+              "Each order buys as many contracts as fit in this many dollars (price plus Kalshi fee). A strategy's "
+              "stake multiplier scales it per strategy. With Kelly sizing the Kelly amount is used instead, but never "
+              "more than this. Raise it to trade larger; the per-game and total exposure limits still apply."),
+    "sizing": ("Fixed: spend the stake every trade. Kelly: size by edge and current equity.",
+               "Fixed spends the stake (× the strategy multiplier) on every qualifying trade, whatever the edge. "
+               "Fractional Kelly stakes f* × fraction × equity, where f* = (p − k)/(1 − k) for a contract that costs "
+               "k all-in and wins with probability p. Bigger edges get bigger stakes, and stakes shrink as equity "
+               "falls. Kelly is only as good as p: an overconfident model over-bets, which is why a fraction is used."),
+    "kelly_fraction": ("Share of full Kelly to bet: 0.25 = quarter Kelly.",
+                       "Full Kelly maximises long-run growth only if p is exactly right; with estimation error it is "
+                       "far too aggressive. Betting a fraction λ of Kelly is the same as full Kelly on a belief "
+                       "shrunk toward the market price (Beygelzimer, Langford & Pennock), so λ is how much you trust "
+                       "the edge. 0.1–0.3 is typical. Only used when sizing is Kelly."),
+    "max_per_game": ("Most money open on one game, across all of its contracts.",
+                     "Adds the cost of positions held plus resting maker orders for the game. Outcomes in one game "
+                     "are highly correlated (a blowout moves every spread and the total), so this is the main "
+                     "concentration limit."),
+    "max_total": ("Most money open across all games at once.",
+                  "Total cost of open positions plus the money reserved by resting orders. New orders are sized down "
+                  "or skipped once this is reached."),
+    "daily_loss_limit": ("Auto-trading stops if equity falls this much since the start of the day (ET).",
+                         "Equity is cash plus positions marked at the bid. When the drop since midnight Eastern "
+                         "reaches this amount, auto-trading switches off and a halt reason is shown. Open positions "
+                         "are kept; you can still close them or turn auto back on."),
+    "max_drawdown": ("Auto-trading stops if equity falls this far below its peak (0 = off).",
+                     "The peak is measured from when auto-trading was last switched on. This catches a slow bleed "
+                     "across several days that the daily limit misses. Prediction Arena (2026) found AI traders "
+                     "losing steadily on Kalshi, which is why a hard stop is on by default."),
+    "max_positions_per_game": ("Most separate contracts held (or resting) on one game.",
+                               "Counts held positions, resting orders and orders placed in the same cycle. Stops "
+                               "several strategies, or several strikes, from piling onto one game."),
+    "max_spread": ("Skip taking a contract whose bid/ask spread is wider than this ($).",
+                   "A wide spread means a thin, noisy market and a large cost to get in and out. Diercks, Katz & "
+                   "Wright (2026) find Kalshi prices are least reliable in illiquid markets. Applies to orders that "
+                   "take liquidity; maker orders rest inside the spread and are exempt."),
+    "min_volume": ("Skip contracts that have traded fewer than this many contracts.",
+                   "Low-volume contracts have stale or easily moved prices. 0 = no filter. The Sportsbook-leads "
+                   "strategy has its own, usually higher, volume minimum."),
+    "cutoff_min": ("No new orders this many minutes before kickoff; resting orders are cancelled.",
+                   "The model is pre-game only, and prices just before settlement are where distortion and "
+                   "manipulation concentrate (Dai, Jia & Yu, 2026). Resting maker orders are cancelled once inside "
+                   "this window."),
+    "max_stale_min": ("Model-based trades need a data refresh within this many minutes.",
+                      "If the last full refresh (odds, injuries, weather) is older than this, strategies that use the "
+                      "model or sportsbook prices stop trading. Model-free strategies still run."),
+    "paper_bankroll": ("Starting cash for paper trading.",
+                       "Paper equity = this + realised paper P&L − open cost + open positions at their bid. Changing "
+                       "it does not erase paper history."),
+    "kinds": ("Which Kalshi markets to scan: game winner, spreads, totals.",
+              "Unticked market types are not fetched or traded by any strategy. At least one must stay ticked."),
+}
+
+# ------------------------------------------------------------------ Strategies (Tuning page)
+COMMON = {
+    "min_ev": ("Minimum expected profit per $1 staked, after fees.",
+               "EV = p / k − 1, where k is the all-in cost per contract including the Kalshi fee. 0.03 means the "
+               "strategy expects to make at least 3¢ per dollar. The check is repeated with the exact fee for the "
+               "order size before anything is sent."),
+    "min_edge": ("Minimum gap between the strategy's probability and the all-in cost per contract.",
+                 "Edge = p − k in dollars per contract. EV favours cheap contracts (a 2¢ edge on a 10¢ contract is "
+                 "20% EV), while edge is an absolute cushion against error in p. Both must be met."),
+    "min_price": ("Never buy a contract cheaper than this.",
+                  "Cheap longshots are where Kalshi's favourite-longshot bias and model error are largest. Raising "
+                  "this keeps a strategy away from the tails."),
+    "max_price": ("Never buy a contract dearer than this.",
+                  "Expensive favourites risk a lot to win a little, and the fee is a larger share of the upside."),
+    "stake_mult": ("Multiplies the global stake for this strategy's orders.",
+                   "1 = the stake on the Live trading page. 0.5 halves it for a strategy you trust less; 0 means it "
+                   "never sizes above zero. With Kelly sizing it scales the cap, not the Kelly amount."),
+}
+
+STRATEGY = {
+    "longshot": {
+        "slope": ("How strongly to correct the price for favourite-longshot bias (1 = none).",
+                  "p = logistic(slope × logit(price)). Above 1 pushes cheap contracts down and favourites up. Used "
+                  "only when 'Use the fitted calibration curve' is off or no study has been run. The study on "
+                  "478 games found a slope of about 1.02 ± 0.08, which is no usable bias."),
+        "horizon_h": ("Hours before kickoff at which the full bias applies; closer in it fades toward 1.",
+                      "Le (2026) finds calibration improves as expiry nears. Between this and kickoff the slope "
+                      "shrinks linearly to 1. 0 = full slope at all times."),
+        "no_only": ("1 = only buy NO contracts.",
+                    "Becker (2026) finds YES buyers overpay (an 'optimism tax'), so the NO side is where the bias is "
+                    "said to pay."),
+        "model_weight": ("Blend the EV model into the recalibrated price (0–1).",
+                         "p = (1 − w) × calibrated price + w × model p. 0 keeps the strategy model-free."),
+        "use_fit": ("1 = use the calibration study's fitted curve instead of the slope.",
+                    "The study fits P(YES) = logistic(a + b·logit(mid)) by hours to kickoff and market type, and a "
+                    "fit is used only where it beat raw prices on held-out games. Where nothing held up, the price "
+                    "is taken at face value and this strategy will rarely trade."),
+    },
+    "maker": {
+        "improve": ("How far inside the best bid/ask to rest the order ($).",
+                    "0 joins the best price. Improving by a cent gets filled sooner but gives up a cent of edge. "
+                    "Orders never cross the spread."),
+        "requote": ("Re-price a resting order when its target moves this much.",
+                    "Smaller keeps quotes tighter to fair value but cancels and replaces more often."),
+        "ttl_min": ("Cancel an unfilled order after this many minutes.",
+                    "Longer-lived quotes are more exposed to news. The volatility-based edge requirement grows with "
+                    "the square root of this."),
+        "max_resting": ("Most maker orders resting at once.", "Caps how much money resting orders reserve."),
+        "vol_mult": ("Extra edge required per unit of recent price volatility.",
+                     "Required edge = min edge + mult × σ × p(1 − p) × √(TTL hours), with σ the contract's realised "
+                     "volatility in logit space (Dalen, 'Toward Black-Scholes for Prediction Markets'). A volatile "
+                     "contract is more likely to fill you just before it moves against you. 0 = off."),
+        "vol_window_h": ("Hours of price history used to measure volatility.",
+                         "Taken from the engine's own scans (kalshi_ticks). Too short is noisy; too long misses "
+                         "regime changes."),
+        "jump_logit": ("A single move larger than this (in logit units) counts as a jump.",
+                       "0.5 logit is roughly 50¢ → 62¢. After a jump the maker stops quoting that contract for the "
+                       "cool-down."),
+        "jump_cool_min": ("Minutes to stop quoting a contract after a jump.",
+                          "Jumps usually mean news; quoting straight after invites traders who know more."),
+        "use_model": ("Fair value from the EV model (1) or from the recalibrated Kalshi mid (0).",
+                      "With 0 the maker is model-free and only earns the spread and rebate around the market's own "
+                      "price."),
+        "pre_kick_pause_min": ("Stop quoting this many minutes before kickoff.",
+                               "Inactives come out about 90 minutes before kickoff. Resting quotes then are the "
+                               "easiest to pick off (adverse selection, Bartlett & O'Hara)."),
+        "news_pause_min": ("Stop quoting a game for this long after injury news.",
+                           "Triggered by a QB status change or a player newly out, doubtful, questionable, on IR or "
+                           "suspended, picked up at each data refresh. 0 = off."),
+        "book_move_pause": ("Stop quoting when the sportsbook probability moved more than this within the "
+                            "news window.",
+                            "A sharp sportsbook move is news the Kalshi book may not have caught up with. 0 = off."),
+    },
+    "book_gap": {
+        "max_age_min": ("Ignore sportsbook prices older than this many minutes.",
+                        "Stale odds look like a gap that has already closed. Match this to how often odds refresh "
+                        "(Settings → Pull odds every)."),
+        "min_volume": ("Only trade Kalshi contracts with at least this much volume.",
+                       "Ng, Peng, Tao & Zhou find lead-lag works when both markets are liquid."),
+        "lead_window_min": ("Only trade right after the sportsbooks move (minutes; 0 = any gap).",
+                            "On: the sportsbook probability must have moved by at least the minimum within this "
+                            "window, and Kalshi must have moved less than the catch-up share. Trades only in the "
+                            "direction of the move. Off: any gap past the thresholds is traded."),
+        "lead_min_move": ("Minimum sportsbook move for the lead-lag trigger.", "In probability, e.g. 0.03 = 3 points."),
+        "lead_catch": ("Kalshi must have moved less than this share of the sportsbook move.",
+                       "0.5 = Kalshi has covered less than half the move, so there is still room to catch up."),
+    },
+    "flow": {
+        "lookback_min": ("Minutes of recent Kalshi trades to read.", "Shorter reacts faster, longer is less noisy."),
+        "big_size": ("A trade of at least this many contracts counts as 'large'.",
+                     "Ng et al. find the imbalance of large trades, not all trades, predicts returns."),
+        "min_imbalance": ("Minimum |buy YES − buy NO| ÷ total among large trades.",
+                          "1 = every large trade on one side. Higher is a stronger, rarer signal."),
+        "min_big_volume": ("Minimum total large-trade volume before acting.", "Avoids reading a single print as flow."),
+        "drift": ("How far the price is expected to keep moving, scaled by imbalance.",
+                  "p = mid + drift × imbalance. This is the strategy's whole edge, so set it from your CLV results."),
+        "max_markets": ("How many contracts (by volume) to check each scan.",
+                        "Each needs a call to Kalshi's trades API, so more makes scans slower."),
+        "model_agree": ("1 = skip if the EV model says the side is overpriced.", "Filters flow that fights the model."),
+    },
+    "combo": {
+        "w_model": ("Weight of the EV model in the pooled probability (0 = ignore).",
+                    "Signals are combined by averaging log-odds with these weights. Only the ratios matter."),
+        "w_books": ("Weight of the de-vigged sportsbook consensus.",
+                    "Moneyline probability for game markets; the paper's distribution at the consensus line for "
+                    "spreads and totals. Used only if fresher than the age limit below."),
+        "w_poly": ("Weight of the matching Polymarket price (pricing only; nothing is traded there).",
+                   "Used only when Polymarket's own spread is 10¢ or less and the quote is fresher than the age "
+                   "limit."),
+        "w_market": ("Weight of the calibrated Kalshi mid, which anchors toward the market.",
+                     "Pulls the pooled probability back toward Kalshi's own price, the cautious choice since the "
+                     "calibration study found Kalshi prices well calibrated. It never votes (see below)."),
+        "w_flow": ("Weight of large-trade order flow (0 = off; on makes scans slower).",
+                   "Uses the Order-flow strategy's look-back, size and drift settings."),
+        "book_max_age_min": ("Ignore sportsbook and Polymarket prices older than this many minutes.",
+                             "Stale inputs disagreeing with a live Kalshi book is the most common false signal."),
+        "min_signals": ("Minimum number of signals present, the Kalshi anchor included.",
+                        "With fewer, the contract is skipped. A signal is present when its weight is above 0 and it "
+                        "has data for the contract."),
+        "min_agree": ("Minimum number of voting signals that each show an edge on the side.",
+                      "A signal agrees when its own probability for the side beats the all-in cost. The Kalshi anchor "
+                      "does not vote: its mid is always below the ask, so it would always disagree."),
+        "max_disagree": ("Maximum number of voting signals allowed to say the side is overpriced.",
+                         "A signal disagrees when its probability is below the price paid. 0 = any dissent blocks "
+                         "the trade."),
+    },
+}
+
+# ------------------------------------------------------------------ Model tuning (Tuning page)
+MODEL = {
+    "w_market": ("Weight of the sportsbook consensus line in the model's median margin.",
+                 "Dmochowski (2023) finds the market spread is an unbiased estimate of the median margin, so it "
+                 "deserves the largest weight. Weights are re-normalised over the sources available for each game."),
+    "w_kalshi": ("Weight of Kalshi's own game-winner price.",
+                 "Converted to a margin through the paper's distribution. Keep it modest when trading Kalshi: a "
+                 "large weight pulls the model toward the price it is trying to beat."),
+    "w_polymarket": ("Weight of Polymarket's moneyline mid (pricing data only).",
+                     "Converted to a margin like Kalshi's. Used only when Polymarket's spread is 10¢ or less."),
+    "w_espn_fpi": ("Weight of ESPN's FPI win probability.", "A power-rating model independent of betting markets."),
+    "w_elo": ("Weight of the app's Elo rating, after injury and rest adjustments.",
+              "The only component that reacts to injuries, rest and the tuning below."),
+    "w_experts": ("Weight of the expert-pick consensus.", "Public picks; weak on its own, so keep it small."),
+    "devig_method": ("How the bookmaker margin is removed: 0 proportional, 1 Shin, 2 power.",
+                     "Proportional scales both sides equally. Shin (1993) assumes the margin guards against insider "
+                     "money and takes more off longshots; power raises probabilities to a common exponent. Shin and "
+                     "power fit the favourite-longshot bias better. On −300/+250 the favourite's probability comes "
+                     "out as 72.4%, 73.2% and 73.6%."),
+    "sharp_weight": ("How many retail books one sharp book counts as.",
+                     "Sharp books (Pinnacle, Circa, LowVig, BetOnline, Bookmaker) take professional money and move "
+                     "first. Lines are combined by weighted median, moneylines by weighted log-odds. Pinnacle needs "
+                     "the Odds API 'eu' region."),
+    "momentum": ("Lean in the direction the line moved since it opened, per point.",
+                 "0.10 adds 0.1 points toward the team the line moved to, for every point of movement. The paper "
+                 "finds the current line already prices information, so keep this small."),
+    "momentum_cap": ("Maximum points the movement lean can add.", "Caps the effect of a big move."),
+    "inj_qb": ("Points a team loses when its starting QB is out.",
+               "Applied to the Elo component. Scaled by the doubtful/questionable factors below for those statuses."),
+    "inj_scale": ("Multiplies the built-in value of non-QB positions.",
+                  "Built-in values: WR 0.6, CB 0.55, OT 0.5 and so on. 0 ignores non-QB injuries."),
+    "inj_cap": ("Maximum points of non-QB injuries per team.", "Stops long injury lists adding up unrealistically."),
+    "inj_doubtful": ("Share of a player's value lost when listed doubtful.", "Doubtful players rarely play."),
+    "inj_questionable": ("Share of a player's value lost when listed questionable.",
+                         "Most questionable players play, so this is well below 1."),
+    "rest_per_day": ("Points per extra day of rest over the opponent.", "e.g. a team off a bye vs one on a short week."),
+    "rest_cap": ("Maximum rest adjustment in points.",
+                 "Caps the rest edge however many extra days one team has, e.g. a bye vs a Thursday game."),
+    "wind_threshold": ("Wind speed (mph) at which the total starts to be reduced.",
+                       "Outdoor games only. Below this, wind is ignored."),
+    "wind_per_mph": ("Points off the total per mph of wind above 10.",
+                     "Applied once the wind reaches the threshold, counted from 10 mph."),
+    "wind_cap": ("Most points wind can take off the total.",
+                 "Very high winds hurt scoring, but the effect flattens; the cap stops a forecast outlier from "
+                 "swinging the total too far."),
+    "precip_adj": ("Points off the total when rain or snow is likely.",
+                   "Applies when the precipitation chance is at least the threshold below and at least 0.1 inch is "
+                   "forecast."),
+    "precip_prob": ("Precipitation chance (%) that counts as 'likely'.",
+                    "Below this chance the rain/snow adjustment is not applied, even if some precipitation is "
+                    "forecast."),
+    "cold_temp": ("Temperature (°F) at or below which a game counts as cold.",
+                  "Forecast temperature at the stadium around kickoff; domes and closed roofs are skipped."),
+    "cold_adj": ("Points off the total for a cold game.",
+                 "Applied once, on top of any wind and precipitation adjustments, when the game is at or below the "
+                 "cold threshold."),
+    "expert_ats_scale": ("Points the experts' ATS consensus can move the median margin.",
+                         "All experts on one side moves the margin by half this; an even split moves it by 0."),
+    "elo_k": ("How fast Elo ratings react to each result.",
+              "Higher reacts faster to recent games but is noisier. Changing it rebuilds the ratings."),
+    "elo_hfa": ("Home-field advantage in Elo points (25 Elo ≈ 1 point of spread).",
+                "Recent NFL home-field advantage is about 1.5 points, lower than the historical 3."),
+    "elo_revert": ("Share of each rating pulled back to average between seasons.",
+                   "Rosters turn over, so last season's rating is only partly informative."),
+    "kde_bandwidth": ("Smoothing of the margin distributions, in points (paper: 2).",
+                      "Larger is smoother and less sensitive to quirks such as key numbers 3 and 7; smaller keeps "
+                      "them. Changing it refits every distribution (about 20 s)."),
+    "min_stratum": ("Fewest historical games behind each line's distribution (paper: 100).",
+                    "Lines with fewer games are pooled with neighbours. Larger is more stable but less specific."),
+    "first_season": ("First season of history used (paper: 2002).",
+                     "Earlier seasons add data, but the game and its scoring have changed."),
+    "ci_gate": ("1 = keep a line's historical bias only when it is statistically significant.",
+                "On: a line's historical median is used only when the line falls outside the bootstrap 95% "
+                "interval of that median (the paper's test). Otherwise the line itself is treated as the unbiased "
+                "median. Off: always use the raw historical distribution."),
+    "min_ev_books": ("Minimum expected profit to recommend a sportsbook bet.",
+                     "The paper's rule is any positive EV (Eq. 3/4). Raising it shows fewer, stronger picks. Kalshi "
+                     "trading uses each strategy's own thresholds instead."),
+    "kalshi_fee_rate": ("Kalshi taker fee coefficient.",
+                        "Fee = ceil(rate × contracts × P × (1 − P)) to the cent, so it peaks at 50¢. Check Kalshi's "
+                        "current fee schedule; every EV figure uses this."),
+    "kalshi_maker_fee_rate": ("Kalshi maker fee coefficient, charged when a resting order fills.",
+                              "Usually lower than the taker fee, which is the maker strategy's structural edge."),
+}
+
+# ------------------------------------------------------------------ Settings page
+SETTINGS = {
+    "mode": ("Paper simulates; Demo uses Kalshi's demo exchange; Live trades real money.",
+             "Paper fills against the live Kalshi book without sending orders. Demo needs demo API keys and uses "
+             "Kalshi's play-money exchange (its prices differ from the real one). Live needs live keys, the server "
+             "flag allowing live trading, and typing LIVE to confirm. Switching mode never moves positions."),
+    "key_id": ("The API key ID Kalshi shows when you create a key.",
+               "Kalshi → Account → API keys. Stored locally; never shown again after saving."),
+    "private_key": ("The private key file (.pem) Kalshi gave you with the key ID.",
+                    "Used to sign each request. Upload the file or paste its contents. It is stored in the app's "
+                    "local data folder and never sent anywhere except as signatures to Kalshi."),
+    "odds_key": ("Your The Odds API key, for sportsbook lines.", "Free tier: 500 credits a month."),
+    "regions": ("Which bookmaker regions to pull: us, us2, uk, eu, au.",
+                "Each region costs one credit per market per pull. Add 'eu' to get Pinnacle, the sharpest book."),
+    "interval": ("Minutes between Odds API pulls.",
+                 "Shorter catches line moves sooner (the Sportsbook-leads strategy needs this) but uses more credits."),
+}
+
+
+def _tip(entry):
+    return entry[0] if entry else ""
+
+
+def tip(scope, key):
+    """Short tooltip text for a setting. scope: limits, model, settings, or a strategy id."""
+    if scope == "limits":
+        return _tip(LIMITS.get(key))
+    if scope == "model":
+        return _tip(MODEL.get(key))
+    if scope == "settings":
+        return _tip(SETTINGS.get(key))
+    return _tip(STRATEGY.get(scope, {}).get(key) or COMMON.get(key))
+
+
+def anchor(scope, key):
+    if scope not in ("limits", "model", "settings") and key in COMMON:
+        return f"common-{key}"
+    return f"{scope}-{key}"
+
+
+def sections():
+    """Everything for the help page, grouped by where each setting lives."""
+    from ..trading import engine, strategies   # local: avoid import cycles at app start
+    d = engine.DEFAULTS
+    lim_labels = {"stake": "Stake per trade ($)", "sizing": "Sizing", "kelly_fraction": "Kelly fraction",
+                  "max_per_game": "Max open per game ($)", "max_total": "Max total open exposure ($)",
+                  "daily_loss_limit": "Daily loss limit ($)", "max_drawdown": "Max drawdown from peak ($)",
+                  "max_positions_per_game": "Max positions per game", "max_spread": "Max bid/ask spread to take ($)",
+                  "min_volume": "Min contract volume", "cutoff_min": "Stop trading before kickoff (min)",
+                  "max_stale_min": "Max model staleness (min)", "paper_bankroll": "Paper bankroll ($)",
+                  "kinds": "Markets"}
+    out = [{"id": "limits", "title": "Live trading: limits and sizing", "where": "Live trading page → Limits",
+            "intro": "Apply to every strategy and to manual trades. Strategy thresholds are checked first; these "
+                     "risk limits are checked on top.",
+            "items": [{"anchor": anchor("limits", k), "label": lim_labels[k], "default": d.get(k),
+                       "tip": v[0], "detail": v[1]} for k, v in LIMITS.items()]}]
+    out.append({"id": "common", "title": "Every strategy", "where": "Tuning page → each strategy card",
+                "intro": "Each strategy has its own copy of these five, with defaults suited to it.",
+                "items": [{"anchor": f"common-{k}", "label": strategies.COMMON[k]["label"], "default": None,
+                           "tip": v[0], "detail": v[1]} for k, v in COMMON.items()]})
+    for sid, spec in strategies.STRATEGIES.items():
+        own = STRATEGY.get(sid, {})
+        items = [{"anchor": anchor(sid, k), "label": p["label"], "default": p["d"],
+                  "tip": own[k][0] if k in own else p.get("help", ""), "detail": own[k][1] if k in own else ""}
+                 for k, p in spec["params"].items() if k not in COMMON]
+        out.append({"id": f"strategy-{sid}", "title": f"Strategy: {spec['name']}", "where": "Tuning page",
+                    "intro": spec["summary"], "cite": spec["cite"], "items": items})
+    for gid, title, intro in tuning.GROUPS:
+        items = [{"anchor": anchor("model", k), "label": p["label"], "default": p["d"],
+                  "tip": MODEL.get(k, ("", ""))[0] or p.get("help", ""), "detail": MODEL.get(k, ("", ""))[1],
+                  "refit": p.get("refit")}
+                 for k, p in tuning.P.items() if p["g"] == gid]
+        out.append({"id": f"model-{gid}", "title": f"Model: {title}", "where": "Tuning page → Model tuning",
+                    "intro": intro, "items": items})
+    set_labels = {"mode": "Trading mode", "key_id": "Kalshi API key ID", "private_key": "Kalshi private key",
+                  "odds_key": "The Odds API key", "regions": "Odds API regions", "interval": "Pull odds every (minutes)"}
+    out.append({"id": "settings", "title": "Settings page", "where": "Settings", "intro": "",
+                "items": [{"anchor": anchor("settings", k), "label": set_labels[k], "default": None,
+                           "tip": v[0], "detail": v[1]} for k, v in SETTINGS.items()]})
+    return out

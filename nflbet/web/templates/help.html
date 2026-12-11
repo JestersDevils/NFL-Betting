@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Settings explained{% endblock %}
+{% block content %}
+<h1>Settings explained</h1>
+<div class="sub">Every setting in the app: what it does, how it's used and what changing it does. The same short text
+  appears as a tooltip when you hover a setting; the <span class="help-q" style="cursor:default">?</span> next to it opens its entry here.</div>
+
+<div class="card">
+  <h2>Contents</h2>
+  <div class="help-toc">
+    {% for sec in sections %}<a href="#{{ sec.id }}">{{ sec.title }}</a>{% endfor %}
+  </div>
+</div>
+
+{% for sec in sections %}
+<div class="card" id="{{ sec.id }}" style="scroll-margin-top:70px">
+  <h2>{{ sec.title }} <span class="muted small">{{ sec.where }}</span></h2>
+  {% if sec.intro %}<p class="small" style="margin-top:0">{{ sec.intro }}{% if sec.cite %}<br><span class="muted">Source: {{ sec.cite }}</span>{% endif %}</p>{% endif %}
+  {% for it in sec["items"] %}
+  <div class="help-item" id="{{ it.anchor }}">
+    <h3>{{ it.label }}{% if it.default is not none %} <span class="muted small" style="font-weight:400">default {{ it.default if it.default is not iterable or it.default is string else it.default|join(', ') }}</span>{% endif %}
+      {% if it.refit %}<span class="badge neutral small">{{ 'rebuilds Elo' if it.refit == 'elo' else 'refits distributions' }}</span>{% endif %}</h3>
+    {% if it.tip %}<p class="tip small">{{ it.tip }}</p>{% endif %}
+    {% if it.detail %}<p class="detail small">{{ it.detail }}</p>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endblock %}

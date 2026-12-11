@@ -38,11 +38,11 @@
         {% if stt %}{{ stt.orders or 0 }} orders, {{ stt.filled or 0 }} filled{% if stt.closed is defined and stt.closed %} · {{ stt.closed }} closed, P&amp;L <b class="{{ 'ev-pos' if (stt.pnl or 0) > 0 }}">{{ '%+.2f'|format(stt.pnl or 0) }}</b>{% if stt.roi is not none %} ({{ '%+.1f'|format(stt.roi * 100) }}%){% endif %}{% endif %}{% if stt.open %} · {{ stt.open }} open{% endif %}
         {% else %}no orders yet in this mode{% endif %}</span>
     </div>
-    <p class="small" style="margin:8px 0">{{ st.summary }}<br><span class="muted">Source: {{ st.cite }}</span></p>
+    <p class="small" style="margin:8px 0">{{ st.summary }}<br><span class="muted">Source: {{ st.cite }} · <a href="{{ url_for('main.help_page') }}#strategy-{{ st.id }}" target="_blank" rel="noopener">explain these settings</a></span></p>
     <details {{ 'open' if st.enabled }}><summary>Parameters</summary>
     <div class="tune-grid">
       {% for it in st["items"] %}
-      <label class="{{ 'changed' if it.changed }}">{{ it.label }}
+      <label class="{{ 'changed' if it.changed }}" title="{{ setting_tip(st.id, it.key) }}">{{ it.label }} {{ help_q(st.id, it.key) }}
         <input name="{{ it.key }}" type="number" step="{{ it.step }}" min="{{ it.lo }}" max="{{ it.hi }}" value="{{ it.value }}">
         <span class="hint">default {{ it.d }}{% if it.help %} · {{ it.help }}{% endif %}</span></label>
       {% endfor %}
@@ -105,7 +105,7 @@
       {% if g.desc %}<p class="gdesc">{{ g.desc }}</p>{% endif %}
       <div class="tune-grid">
         {% for it in g["items"] %}
-        <label class="{{ 'changed' if it.changed }}">{{ it.label }}
+        <label class="{{ 'changed' if it.changed }}" title="{{ setting_tip('model', it.key) }}">{{ it.label }} {{ help_q('model', it.key) }}
           <input name="{{ it.key }}" type="number" step="{{ it.step }}" min="{{ it.lo }}" max="{{ it.hi }}" value="{{ it.value }}">
           <span class="hint">default {{ it.d }}{% if it.help %} · {{ it.help }}{% endif %}</span></label>
         {% endfor %}

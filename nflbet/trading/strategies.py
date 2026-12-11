@@ -18,6 +18,10 @@ Research behind each one (see README -> Strategies):
                the deeper venue leads and the lagging one catches up. For NFL the sportsbook consensus is
                the deep market, so Kalshi prices that lag it are the trade.
   flow         Ng et al.: net order imbalance from LARGE trades predicts subsequent returns.
+  combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
+               calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
+               each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
+               requiring agreement guards against one stale or broken input.
 Risk overlays used by all strategies:
   Diercks, Katz & Wright, "Kalshi and the Rise of Macro Markets" (2026): tails and illiquid markets are
     noisy -> max bid/ask spread and min volume filters.
@@ -160,6 +164,34 @@ STRATEGIES = {
     },
 }
 
+STRATEGIES["combo"] = {
+    "name": "Combined signals",
+    "cite": "Model + Ng et al. (books, flow) + Polymarket + calibrated Kalshi",
+    "summary": "Combines the other strategies' signals for each contract into one probability by weighted "
+               "log-odds pooling: model, sportsbook consensus, Polymarket, the calibrated Kalshi mid (an anchor "
+               "that pulls toward the market) and, optionally, large-trade order flow. A weight of 0 drops a "
+               "signal. It trades only when enough signals are present and enough of them independently say "
+               "the side is underpriced after fees, with no more than the allowed number saying it is "
+               "overpriced. The Kalshi anchor does not vote, because the mid is always below the ask.",
+    "order": "take", "default_on": False,
+    "params": {
+        **_c(min_ev=0.02, min_edge=0.02),
+        "w_model": dict(d=1.0, lo=0, hi=5, step=0.1, label="Weight: EV model"),
+        "w_books": dict(d=1.0, lo=0, hi=5, step=0.1, label="Weight: sportsbook consensus"),
+        "w_poly": dict(d=0.5, lo=0, hi=5, step=0.1, label="Weight: Polymarket"),
+        "w_market": dict(d=1.0, lo=0, hi=5, step=0.1, label="Weight: calibrated Kalshi mid (anchor)",
+                         help="uses the calibration study / longshot settings; higher = stay closer to the market"),
+        "w_flow": dict(d=0.0, lo=0, hi=5, step=0.1, label="Weight: large-trade order flow",
+                       help="uses the order-flow strategy's settings; > 0 fetches recent trades (slower scans)"),
+        "book_max_age_min": dict(d=60, lo=5, hi=1440, step=5, label="Sportsbook / Polymarket prices no older than (min)"),
+        "min_signals": dict(d=2, lo=1, hi=5, step=1, label="Min signals present (anchor included)"),
+        "min_agree": dict(d=2, lo=0, hi=4, step=1, label="Min voting signals showing an edge",
+                          help="a signal agrees when its own probability for the side beats the all-in cost"),
+        "max_disagree": dict(d=0, lo=0, hi=4, step=1, label="Max voting signals saying overpriced",
+                             help="a signal disagrees when its probability is below the price paid"),
+    },
+}
+
 OVERLAYS = ("Diercks, Katz & Wright (2026): spread/volume filters; Dai, Jia & Yu (2026): no trading near "
             "settlement; Moshrefi (2026): single-game contracts only; Prediction Arena (2026): drawdown stop.")
 
@@ -245,6 +277,39 @@ def mid(c):
     return None
 
 
+SIGNALS = ("model", "books", "poly", "market", "flow")
+SIGNAL_NAMES = {"model": "EV model", "books": "Sportsbooks", "poly": "Polymarket", "market": "Kalshi (calibrated)",
+                "flow": "Order flow"}
+
+
+def signals(c, env):
+    """Every available independent estimate of P(YES) for a contract, cached per scan.
+    books needs the sportsbook odds to be fresh; flow only appears once trades were read this scan."""
+    cache = env.setdefault("_signals", {})
+    if c["ticker"] in cache:
+        return cache[c["ticker"]]
+    out = {}
+    if env["model_p"].get(c["ticker"]) is not None:
+        out["model"] = env["model_p"][c["ticker"]]
+    mk = env.get("market", {}).get(c.get("game_id")) or {}
+    max_age = env.get("_book_max_age_min", 60)
+    if c.get("book_p") is not None and mk.get("fetched_at") and \
+            datetime.now(timezone.utc) - datetime.fromisoformat(mk["fetched_at"]) <= timedelta(minutes=max_age):
+        out["books"] = c["book_p"]
+    if c.get("poly_p") is not None and c.get("poly_at") and \
+            datetime.now(timezone.utc) - datetime.fromisoformat(c["poly_at"]) <= timedelta(minutes=max_age):
+        out["poly"] = c["poly_p"]
+    if c.get("game_id") in env.get("games", {}):
+        p_cal, _ = calibrated(c, env, env.get("_longshot_cfg") or settings()["longshot"])
+        if p_cal is not None:
+            out["market"] = p_cal
+    f = env.get("flow", {}).get(c["ticker"])
+    if f:
+        out["flow"] = f["p"]
+    cache[c["ticker"]] = out
+    return out
+
+
 def candidate(sid, cfg, env, c, side, price, p, fee_rate, order, why, book_side=None, api_price=None, size=None,
               needs_model=False):
     """Uniform candidate order. price = cost per contract of the side bought (YES or NO)."""
@@ -266,6 +331,9 @@ def candidate(sid, cfg, env, c, side, price, p, fee_rate, order, why, book_side=
         "max_price": cfg["max_price"], "stake_mult": cfg["stake_mult"], "needs_model": needs_model,
         "book_p": c.get("book_p") if side == "YES" else (1 - c["book_p"] if c.get("book_p") is not None else None),
         "poly_p": c.get("poly_p") if side == "YES" else (1 - c["poly_p"] if c.get("poly_p") is not None else None),
+        "mid": mid(c),
+        # snapshot of every signal for the side bought, stored with the order (expectation at entry)
+        "signals": {k: round(v if side == "YES" else 1 - v, 4) for k, v in signals(c, env).items()},
     }
 
 
@@ -439,38 +507,47 @@ def run_book_gap(cfg, env):
     return out
 
 
-def run_flow(cfg, env):
-    out = []
-    since = int((datetime.now(timezone.utc) - timedelta(minutes=cfg["lookback_min"])).timestamp())
-    ranked = sorted(env["contracts"].values(), key=lambda c: -(c["volume"] or 0))[:int(cfg["max_markets"])]
-    for c in ranked:
-        m = mid(c)
-        if m is None:
-            continue
+def flow_signal(c, cfg, env, since):
+    """Large-trade imbalance for one contract over the look-back, cached per scan in env["flow"].
+    -> {"imb", "yes", "no", "p"} or None (no data / not enough large volume)."""
+    cache = env.setdefault("flow", {})
+    if c["ticker"] in cache:
+        return cache[c["ticker"]]
+    m = mid(c)
+    res = None
+    if m is not None:
         try:
             trades = markets.fetch_trades(c["ticker"], since)
         except Exception:  # noqa: BLE001 - one market failing should not stop the scan
+            trades = None
+        if trades is not None:
+            buy_yes = sum(t["count"] for t in trades if t["count"] >= cfg["big_size"] and t["taker_side"] == "yes")
+            buy_no = sum(t["count"] for t in trades if t["count"] >= cfg["big_size"] and t["taker_side"] == "no")
+            tot = buy_yes + buy_no
+            if tot >= max(cfg["min_big_volume"], 1e-9):
+                imb = (buy_yes - buy_no) / tot
+                res = {"imb": imb, "yes": buy_yes, "no": buy_no, "p": min(max(m + cfg["drift"] * imb, 0.01), 0.99)}
+    cache[c["ticker"]] = res
+    env.get("_signals", {}).pop(c["ticker"], None)   # refresh the signal snapshot to include flow
+    return res
+
+
+def _flow_scan(cfg, env):
+    since = int((datetime.now(timezone.utc) - timedelta(minutes=cfg["lookback_min"])).timestamp())
+    ranked = sorted(env["contracts"].values(), key=lambda c: -(c["volume"] or 0))[:int(cfg["max_markets"])]
+    return [(c, flow_signal(c, cfg, env, since)) for c in ranked]
+
+
+def run_flow(cfg, env):
+    out = []
+    for c, f in _flow_scan(cfg, env):
+        if not f or abs(f["imb"]) < cfg["min_imbalance"]:
             continue
-        buy_yes = buy_no = 0.0
-        for t in trades:
-            n = t["count"]
-            if n < cfg["big_size"]:
-                continue
-            if t["taker_side"] == "yes":
-                buy_yes += n
-            elif t["taker_side"] == "no":
-                buy_no += n
-        tot = buy_yes + buy_no
-        if tot < cfg["min_big_volume"] or tot <= 0:
-            continue
-        imb = (buy_yes - buy_no) / tot
-        if abs(imb) < cfg["min_imbalance"]:
-            continue
-        p = min(max(m + cfg["drift"] * imb, 0.01), 0.99)
-        why = f"large trades {buy_yes:.0f} YES / {buy_no:.0f} NO in {cfg['lookback_min']:.0f} min (imbalance {imb:+.2f})"
+        imb = f["imb"]
+        why = f"large trades {f['yes']:.0f} YES / {f['no']:.0f} NO in {cfg['lookback_min']:.0f} min (imbalance {imb:+.2f})"
         want = "YES" if imb > 0 else "NO"
         mp = env["model_p"].get(c["ticker"])
-        for o in take_sides("flow", cfg, env, c, p, why):
+        for o in take_sides("flow", cfg, env, c, f["p"], why):
             if o["side"] != want:
                 continue
             if cfg["model_agree"] and mp is not None:
@@ -481,12 +558,47 @@ def run_flow(cfg, env):
     return out
 
 
+def pool(sig, weights):
+    """Weighted log-odds pooling. -> (p, used {name: (p, w)}) or (None, {})."""
+    used = {k: (v, weights[k]) for k, v in sig.items() if weights.get(k, 0) > 0}
+    tw = sum(w for _, w in used.values())
+    if not used or tw <= 0:
+        return None, {}
+    return sigmoid(sum(w * logit(v) for v, w in used.values()) / tw), used
+
+
+def run_combo(cfg, env):
+    out = []
+    weights = {k: cfg["w_" + k] for k in SIGNALS}
+    env["_book_max_age_min"] = cfg["book_max_age_min"]
+    env.pop("_signals", None)   # book freshness may differ from the default used by other strategies
+    if weights["flow"] > 0:
+        _flow_scan(settings()["flow"], env)
+    for c in env["contracts"].values():
+        sig = signals(c, env)
+        p, used = pool(sig, weights)
+        if p is None or len(used) < cfg["min_signals"]:
+            continue
+        brief = ", ".join(f"{k} {v:.3f}" for k, (v, _) in used.items())
+        for o in take_sides("combo", cfg, env, c, p, "", needs_model="model" in used or "books" in used):
+            k_all = o["price"] + markets.fee(100, o["price"], o["fee_rate"]) / 100
+            votes = {k: (v if o["side"] == "YES" else 1 - v) for k, (v, _) in used.items() if k != "market"}
+            agree = sum(1 for v in votes.values() if v > k_all)
+            disagree = sum(1 for v in votes.values() if v < o["price"])
+            if agree < cfg["min_agree"] or disagree > cfg["max_disagree"]:
+                continue
+            o["why"] = f"pooled {p:.3f} (YES) from {brief}; {agree}/{len(votes)} agree, {disagree} against"
+            out.append(o)
+    return out
+
+
 RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
-           "book_gap": run_book_gap, "flow": run_flow}
+           "book_gap": run_book_gap, "flow": run_flow, "combo": run_combo}   # combo last: reuses flow reads
 
 
 def generate(env, only_enabled=True):
     st = settings()
+    env["_longshot_cfg"] = st["longshot"]
     out, errors = [], {}
     for sid, fn in RUNNERS.items():
         if only_enabled and not st[sid]["enabled"]:

@@ -301,6 +301,25 @@ def _after_tuning_change(refit):
     threading.Thread(target=work, daemon=True).start()
 
 
+@bp.app_context_processor
+def _setting_help():
+    from markupsafe import Markup, escape
+    from . import settings_help
+
+    def help_q(scope, key):
+        """Small '?' after a setting label: hover for the tooltip, click for the detailed explanation."""
+        url = url_for("main.help_page") + "#" + settings_help.anchor(scope, key)
+        return Markup(f'<a class="help-q" href="{url}" target="_blank" rel="noopener" '
+                      f'title="{escape(settings_help.tip(scope, key))} (click for details)">?</a>')
+    return {"setting_tip": settings_help.tip, "help_q": help_q}
+
+
+@bp.route("/help/settings")
+def help_page():
+    from . import settings_help
+    return render_template("help.html", sections=settings_help.sections())
+
+
 @bp.route("/tuning")
 def tuning_page():
     from flask import current_app
