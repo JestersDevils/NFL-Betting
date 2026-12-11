@@ -110,7 +110,7 @@ def parse_contract(m):
     return {
         "kind": kind, "ticker": m["ticker"], "event_ticker": m.get("event_ticker"), "title": m.get("title"),
         "team": team, "strike": strike, "pair": pair,
-        "yes_bid": _px(m, "yes_bid"), "yes_ask": _px(m, "yes_ask"),
+        "yes_bid": _px(m, "yes_bid"), "yes_ask": _px(m, "yes_ask"), "last": _px(m, "last_price"),
         "yes_bid_size": _f(m.get("yes_bid_size_fp")), "yes_ask_size": _f(m.get("yes_ask_size_fp")),
         "time": datetime.fromisoformat(t.replace("Z", "+00:00")) if t else None,
         "volume": _f(m.get("volume_fp")) or 0,

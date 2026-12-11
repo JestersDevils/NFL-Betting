@@ -98,3 +98,4 @@ details summary::marker { color: var(--text-secondary); }
 .tune-grid label > .help-q, .form-grid label > .help-q { position: absolute; top: 0; right: 0; margin: 0; }
 .exit-fs { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 10px; margin: 0 0 10px; }
 .exit-fs legend { font-size: 12px; font-weight: 600; padding: 0 4px; }
+tr.totals td { border-top: 2px solid var(--border); }

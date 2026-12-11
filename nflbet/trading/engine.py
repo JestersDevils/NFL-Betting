@@ -293,42 +293,97 @@ class Engine:
             positions, exposure, value = [], 0.0, 0.0
             for r in rows:
                 mark = self._mark(r["ticker"], r["side"])
-                v = r["count"] * mark if mark is not None else r["cost"]
+                px = self._value_price(r["ticker"], r["side"])
+                v = r["count"] * px if px is not None else r["cost"]
                 exposure += r["cost"] + r["fees"]
                 value += v
-                positions.append({**r, "mark": mark, "value": v, "pnl": v - r["cost"] - r["fees"]})
+                positions.append(self._pnl_fields({**r, "mark": mark, "value_px": px, "value": v, "realized": 0.0}))
             cash = s["paper_bankroll"] + realized - exposure
             self._held = {p["ticker"] for p in positions}
             return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
-                    "realized": realized}
+                    "realized": realized, "totals": self._totals(positions)}
+        now = time.monotonic()
+        cached = getattr(self, "_live_port", None)
+        if cached and cached[0] == s["mode"] and now - cached[1] < 5:   # Kalshi rate-limits; the UI polls often
+            return cached[2]
         cl = self.client()
         bal = cl.balance()
         cash = float(bal.get("balance_dollars") or (bal.get("balance", 0) / 100))
         positions, exposure, value = [], 0.0, 0.0
-        for p in cl.positions():
+        raw = [p for p in cl.positions() if float(p.get("position_fp") or 0) != 0]
+        try:   # price positions on the account's own exchange: the demo exchange has its own prices
+            books = cl.markets(p["ticker"] for p in raw) if raw else {}
+        except Exception as e:  # noqa: BLE001
+            log.warning("position quotes: %s", e)
+            books = {}
+        for p in raw:
             n = float(p.get("position_fp") or 0)
-            if n == 0:
-                continue
             side = "YES" if n > 0 else "NO"
-            cost = float(p.get("market_exposure_dollars") or 0)
-            fees = float(p.get("fees_paid_dollars") or 0)
-            mark = self._mark(p["ticker"], side)
-            v = abs(n) * mark if mark is not None else cost
+            cost = float(p.get("market_exposure_dollars") or 0)          # cost basis of the contracts held now
+            fees = float(p.get("fees_paid_dollars") or 0)                # every fee paid in this market
+            realized = float(p.get("realized_pnl_dollars") or 0)         # P&L on contracts already sold
+            traded = float(p.get("total_traded_dollars") or 0)
+            bk = books.get(p["ticker"])
+            book = {"yes_bid": markets._px(bk, "yes_bid"), "yes_ask": markets._px(bk, "yes_ask"),
+                    "last": markets._px(bk, "last_price")} if bk else None
+            mark = self._mark(p["ticker"], side, book)                   # bid: what an exit would get
+            px = self._value_price(p["ticker"], side, book)              # Kalshi's valuation price
+            v = abs(n) * px if px is not None else cost
             exposure += cost
             value += v
-            c = self.contracts.get(p["ticker"], {})
-            positions.append({"ticker": p["ticker"], "side": side, "count": abs(n), "cost": cost, "fees": fees,
-                              "mark": mark, "value": v, "pnl": v - cost - fees, "game_id": c.get("game_id"),
-                              "description": markets.describe(c, "", "") if c else p["ticker"]})
+            c = self._quote(p["ticker"]) or {}
+            positions.append(self._pnl_fields({
+                "ticker": p["ticker"], "side": side, "count": abs(n), "cost": cost, "fees": fees, "realized": realized,
+                # share of the market's fees that belongs to the contracts still held (for % exits)
+                "held_fees": fees * min(cost / traded, 1) if traded > 0 else fees,
+                "mark": mark, "value_px": px, "value": v, "game_id": c.get("game_id"), "book": book,
+                "description": markets.describe(c, "", "") if c.get("kind") else p["ticker"]}))
         self._held = {p["ticker"] for p in positions}
-        return {"cash": cash, "exposure": exposure, "equity": cash + value, "positions": positions,
-                "realized": None}
+        # Kalshi's own figure for open positions (last traded price), so equity matches the Kalshi portfolio page
+        pv = bal.get("portfolio_value_dollars")
+        if pv is None and bal.get("portfolio_value") is not None:
+            pv = bal["portfolio_value"] / 100
+        out = {"cash": cash, "exposure": exposure, "equity": cash + (float(pv) if pv is not None else value),
+               "positions": positions, "realized": None, "totals": self._totals(positions),
+               "kalshi_portfolio_value": float(pv) if pv is not None else None}
+        self._live_port = (s["mode"], now, out)
+        return out
+
+    def _invalidate_portfolio(self):
+        self._live_port = None
+
+    def _value_price(self, ticker, side, book=None):
+        """Price Kalshi values a position at: the last traded price (falls back to the mid, then the bid)."""
+        c = book or self._quote(ticker)
+        if not c:
+            return None
+        last = c.get("last")
+        if last:
+            return last if side == "YES" else 1 - last
+        if c.get("yes_bid") and c.get("yes_ask"):
+            m = (c["yes_bid"] + c["yes_ask"]) / 2
+            return m if side == "YES" else 1 - m
+        return self._mark(ticker, side, book)
+
+    @staticmethod
+    def _pnl_fields(p):
+        """P&L for the WHOLE position, not per contract.
+        pnl        = value - cost basis                     (unrealised; what Kalshi shows per position)
+        total_pnl  = pnl + realised on sold contracts - all fees paid in the market"""
+        p["pnl"] = p["value"] - p["cost"]
+        p["total_pnl"] = p["pnl"] + (p.get("realized") or 0) - (p.get("fees") or 0)
+        return p
+
+    @staticmethod
+    def _totals(positions):
+        keys = ("cost", "value", "pnl", "realized", "fees", "total_pnl")
+        return {k: sum((x.get(k) or 0) for x in positions) for k in keys}
 
     def _quote(self, ticker):
         return self.contracts.get(ticker) or self.held_quotes.get(ticker)
 
-    def _mark(self, ticker, side):
-        c = self._quote(ticker)
+    def _mark(self, ticker, side, book=None):
+        c = book or self._quote(ticker)
         if not c:
             return None
         if side == "YES":
@@ -482,6 +537,7 @@ class Engine:
             except Exception as e:  # timeout etc.: the order may exist - never auto-retry
                 rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
         self._log(rec)
+        self._invalidate_portfolio()
         return rec
 
     @staticmethod
@@ -735,9 +791,11 @@ class Engine:
         `close_slippage` worse than the current best bid/ask. Returns the logged order record."""
         s = self.settings()
         c = self._quote(pos["ticker"])
+        if pos.get("book"):     # demo/live: the bid/ask on the account's own exchange
+            c = {**(c or {}), **{k: v for k, v in pos["book"].items() if v is not None}}
         count = int(round(float(pos["count"])))
         rec = {"ts": db.utcnow(), "mode": s["mode"], "source": source, "game_id": pos.get("game_id"),
-               "ticker": pos["ticker"], "kind": c["kind"] if c else None,
+               "ticker": pos["ticker"], "kind": (c or {}).get("kind"),
                "description": f"CLOSE {pos.get('description') or pos['ticker']}", "side": pos["side"],
                "count": count, "model_p": None, "ev": None}
         bid, ask = (c or {}).get("yes_bid"), (c or {}).get("yes_ask")
@@ -777,6 +835,7 @@ class Engine:
                     rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
         cols = ",".join(rec)
         db.execute(f"INSERT INTO trade_orders({cols}) VALUES({','.join('?' * len(rec))})", tuple(rec.values()))
+        self._invalidate_portfolio()
         if rec["status"] == "filled":
             db.execute("DELETE FROM exit_rules WHERE mode=? AND ticker=? AND side=?", (s["mode"], pos["ticker"], pos["side"]))
         return rec
@@ -812,7 +871,7 @@ class Engine:
         """Where the position stands against its rule. Exit value = the bid you could sell into now."""
         mark = pos.get("mark")
         count = float(pos["count"] or 0)
-        basis = (pos["cost"] or 0) + (pos["fees"] or 0)
+        basis = (pos["cost"] or 0) + (pos.get("held_fees", pos["fees"]) or 0)
         if mark is None or count <= 0 or basis <= 0:
             return {"mark": mark, "pct": None, "move": None, "tp_hit": False, "sl_hit": False}
         exit_fee = markets.fee(int(round(count)), mark, self.fee_rates()[0])

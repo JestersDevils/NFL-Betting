@@ -89,6 +89,16 @@ class KalshiClient:
                 break
         return out
 
+    def markets(self, tickers):
+        """Quotes for specific markets on THIS exchange (demo prices differ from production)."""
+        out = {}
+        tickers = list(tickers)
+        for i in range(0, len(tickers), 100):
+            d = self._req("GET", "/markets", {"tickers": ",".join(tickers[i:i + 100]), "limit": 100})
+            for m in d.get("markets", []):
+                out[m["ticker"]] = m
+        return out
+
     def orders(self, status="resting"):
         return self._req("GET", "/portfolio/orders", {"status": status, "limit": 200}).get("orders", [])
 

@@ -26,6 +26,19 @@ CLI:
 .venv\Scripts\python manage.py grade
 ```
 
+## Portable .exe (Windows)
+
+`build_exe.bat` builds `dist\NFLLinesLab.exe`, a single file that runs without Python installed. Run `run.bat` once first, so the build environment exists. Copy the exe to any folder and double-click it: it opens the site with the trading screen in your browser at http://127.0.0.1:5001/trading. Close its console window to stop it.
+
+- **Your files live next to the exe** (`.env`, `data\`, `expert_sources.json`), so the folder can be moved or copied as a whole. To bring your history and settings, copy `data\` and `.env` beside it.
+- **Kalshi private keys are stored in your user folder** (`%USERPROFILE%\.nflbet`), not in the exe or its folder. On another PC, re-enter them on the Settings page.
+- **Options:**
+  - `NFLLinesLab.exe --no-trading`: analysis site only.
+  - `--no-browser`: don't open a browser window.
+  - `NFLLinesLab.exe refresh | backfill | grade`: the `manage.py` tasks.
+- **If it's already running,** starting it again just opens the browser.
+- **Windows SmartScreen** may warn the first time, because the exe is unsigned: choose "More info → Run anyway".
+
 ## Pages
 
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
@@ -169,6 +182,15 @@ How exits work:
 - The kill switch stops exits too.
 - Exit orders appear in the order log as `take-profit` or `stop-loss`, with the rule that fired.
 - A stop sells at the bid after the move, so on news it can fill well past its level.
+
+### Position P&L
+
+All P&L figures are for the **whole position**, not per contract. They match how Kalshi values positions:
+- **Value:** contracts × the last traded price on the account's own exchange. In Demo, that's the demo exchange's prices, which differ from the real exchange. The sum equals Kalshi's portfolio value, and equity is cash plus that.
+- **Unrealised P&L:** value minus the cost basis of the contracts held. This is what Kalshi shows for an open position.
+- **Total P&L:** unrealised, plus P&L already realised on contracts sold in the same market, minus every fee paid in that market.
+
+The bid (what selling right now would get) is shown under the value. Take profit and stop loss use the bid, because that's the price an exit gets.
 
 ### Expectation at entry
 

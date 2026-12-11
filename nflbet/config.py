@@ -1,9 +1,21 @@
 import os
+import shutil
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+if getattr(sys, "frozen", False):
+    # packaged .exe: user files (.env, data/, expert_sources.json) live next to the exe so the folder is
+    # portable; read-only resources (templates, defaults) are unpacked by PyInstaller into _MEIPASS
+    BASE_DIR = Path(sys.executable).resolve().parent
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+    for _name in ("expert_sources.json",):
+        if not (BASE_DIR / _name).exists() and (RESOURCE_DIR / _name).exists():
+            shutil.copyfile(RESOURCE_DIR / _name, BASE_DIR / _name)
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
+    RESOURCE_DIR = BASE_DIR
 ENV_PATH = BASE_DIR / ".env"
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
