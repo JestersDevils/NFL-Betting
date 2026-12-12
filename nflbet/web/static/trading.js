@@ -64,6 +64,13 @@ function render(st) {
   $("t-day-note").textContent = `stop at −$${Number(s.daily_loss_limit).toFixed(2)}`;
   $("t-npos").textContent = p.positions.length;
   $("t-real").textContent = p.realized !== null && p.realized !== undefined ? `realized ${smoney(p.realized)}` : "";
+  // total P&L of every open position (unrealised + realised in those markets − fees), and as % of what was paid
+  const expTot = p.positions.reduce((a, x) => a + (x.entry ? x.entry.exp_pnl || 0 : 0), 0);
+  const T0 = p.totals || {total_pnl: 0, cost: 0, fees: 0}, paid = (T0.cost || 0) + (T0.fees || 0);
+  const openPct = paid > 0 ? T0.total_pnl / paid * 100 : null;
+  $("t-open").innerHTML = p.positions.length ? `<span class="${cls(T0.total_pnl)}">${smoney(T0.total_pnl)}</span>` +
+    (openPct != null ? ` <span class="small ${cls(T0.total_pnl)}">(${openPct >= 0 ? "+" : "−"}${Math.abs(openPct).toFixed(1)}%)</span>` : "") : "–";
+  $("t-open-note").textContent = p.positions.length ? `on ${money(paid)} paid incl. fees · expected ${smoney(expTot)}` : "no open positions";
 
   // positions, with what was expected when each was opened
   let h = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th>
@@ -71,7 +78,7 @@ function render(st) {
     <th class="num" title="Whole position at the last traded price: the price Kalshi uses for portfolio value. Below: the bid, what selling now would get">Value</th>
     <th title="Expected at entry: the strategy's win probability for the side bought, the average price paid and expected profit per $1">Expected at entry</th>
     <th class="num" title="Model probability for the side held, now">Model p now</th>
-    <th class="num" title="Expected profit in $ when the position was opened (count × p − cost − fees)">Exp. P&L</th>
+    <th class="num" title="Expected profit in $ for the whole position: contracts held × (entry win probability − all-in cost per contract, fees included)">Exp. P&L</th>
     <th class="num" title="Value − cost for the whole position: the P&L Kalshi shows for an open position">Unreal. P&L</th>
     <th class="num" title="Unrealised + realised on contracts already sold in this market − every fee paid in it">Total P&L</th>
     <th title="Automatic take-profit / stop-loss for this position. 'global' = the rule in Limits">Exits</th><th></th></tr>`;
@@ -85,7 +92,7 @@ function render(st) {
         <span class="muted">${esc(e.strategies.map(k => SNAME[k] || k).join(", "))} · ${fmtTime(e.ts)}</span>
         <a class="game-link" data-entry="${esc(key)}">${open ? "hide" : "details"}</a>` : `<span class="muted">opened outside the app</span>`}</td>
       <td class="num">${pct(x.model_p)}${drift != null ? `<br><span class="small ${cls(drift)}">${drift >= 0 ? "+" : "−"}${Math.abs(drift * 100).toFixed(1)} pts</span>` : ""}</td>
-      <td class="num ${e ? cls(e.exp_pnl) : ""}">${e ? smoney(e.exp_pnl) : "–"}</td>
+      <td class="num ${e ? cls(e.exp_pnl) : ""}">${e ? smoney(e.exp_pnl) + `<br><span class="small muted">${Number(x.count).toFixed(0)} × ${e.edge >= 0 ? "+" : "−"}${Math.abs(e.edge * 100).toFixed(1)}¢</span>` : "–"}</td>
       <td class="num ${cls(x.pnl)}">${smoney(x.pnl)}${x.exit && x.exit.pct != null ? `<br><span class="small muted">${x.exit.pct >= 0 ? "+" : "−"}${Math.abs(x.exit.pct).toFixed(1)}% trade return if closed</span>` : ""}</td>
       <td class="num ${cls(x.total_pnl)}" title="unrealised ${smoney(x.pnl)} + realised ${smoney(x.realized || 0)} − fees ${money(x.fees || 0)}">${smoney(x.total_pnl)}<br><span class="small muted">${x.realized ? "realised " + smoney(x.realized) + " · " : ""}fees ${money(x.fees || 0)}</span></td>
       <td class="small">${exitText(x)}<br><a class="game-link" data-exitedit="${esc(key)}">${openExit.has(key) ? "cancel" : "exits"}</a></td>
@@ -109,7 +116,7 @@ function render(st) {
   else if (p.totals) {
     const T = p.totals;
     h += `<tr class="totals"><td colspan="3"><b>All open positions</b></td><td class="num"><b>${money(T.cost)}</b></td><td class="num"><b>${money(T.value)}</b></td>
-      <td colspan="3"></td><td class="num ${cls(T.pnl)}"><b>${smoney(T.pnl)}</b></td>
+      <td colspan="2"></td><td class="num ${cls(expTot)}"><b>${smoney(expTot)}</b></td><td class="num ${cls(T.pnl)}"><b>${smoney(T.pnl)}</b></td>
       <td class="num ${cls(T.total_pnl)}"><b>${smoney(T.total_pnl)}</b><br><span class="small muted">${T.realized ? "realised " + smoney(T.realized) + " · " : ""}fees ${money(T.fees)}</span></td><td colspan="2"></td></tr>`;
   }
   // don't wipe an exit editor the user is typing in; the next refresh after they finish will redraw

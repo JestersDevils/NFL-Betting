@@ -1216,7 +1216,8 @@ class Engine:
             "p": exp / n, "price": cost / n,                       # expected win probability, avg price paid
             "ev": exp / (cost + fees) - 1 if cost + fees > 0 else None,   # expected profit per $1 at entry
             "edge": exp / n - (cost + fees) / n,                   # p - all-in cost per contract
-            "exp_pnl": exp - cost - fees,                          # expected profit in $ at entry
+            # expected profit in $ for the whole position held now: contracts held x (p - all-in cost each)
+            "exp_pnl": float(pos.get("count") or n) * (exp - cost - fees) / n,
             "mid": last["entry_mid"], "why": last["why"], "signals": sig,
         }
 
