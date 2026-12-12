@@ -80,14 +80,29 @@
       <td>{% if z is not none and z > 1.96 %}<span class="badge warn">too compressed: longshots overpriced</span>{% elif z is not none and z < -1.96 %}<span class="badge warn">too extreme</span>{% else %}<span class="badge neutral">not significant</span>{% endif %}</td>
       <td class="num">{{ '%.4f'|format(r.brier_raw) }} → {{ '%.4f'|format(r.brier_cal) if r.brier_cal is defined else '–' }}
         {% if r.brier_cal is defined and r.brier_cal < r.brier_raw %}<span class="badge good">used</span>{% else %}<span class="badge neutral">not used</span>{% endif %}</td>
-      <td class="num">{{ '%.4f'|format(r.logloss_raw) }} → {{ '%.4f'|format(r.logloss_cal) if r.logloss_cal is defined else '–' }}</td></tr>
+      <td class="num">{{ '%.4f'|format(r.logloss_raw) }} → {{ '%.4f'|format(r.logloss_cal) if r.logloss_cal is defined else '–' }}</td>
+      <td class="num">{% if r.mz_alpha is defined %}{{ '%+.3f'|format(r.mz_alpha) }} / {{ '%+.3f'|format(r.mz_psi) }}
+        <span class="muted small">p {{ '%.3f'|format(r.mz_p) if r.mz_p is not none else '–' }}</span>{% else %}–{% endif %}</td>
+      <td class="num">{{ '%.4f'|format(r.brier_mz) if r.brier_mz is defined else '–' }}</td></tr>
   {% endmacro %}
   <div class="scroll"><table>
-    <tr><th>Horizon / market</th><th class="num">Prices</th><th class="num">Games</th><th class="num">a (95% CI)</th><th class="num">b (95% CI)</th><th>Reading</th><th class="num">Brier raw → after</th><th class="num">Log loss raw → after</th></tr>
+    <tr><th>Horizon / market</th><th class="num">Prices</th><th class="num">Games</th><th class="num">a (95% CI)</th><th class="num">b (95% CI)</th><th>Reading</th><th class="num">Brier raw → after</th><th class="num">Log loss raw → after</th><th class="num" title="Bürgi, Deng &amp; Whelan eq. 3: (won − price) = α + ψ × price, clustered by game; p = Wald test that both are 0 (price unbiased)">Mincer–Zarnowitz α / ψ</th><th class="num" title="cross-validated Brier score of price + α + ψ × price">Brier after MZ</th></tr>
     {% for r in calib.horizons %}{{ fitrow((r.h|string) ~ ' h before kickoff', r) }}{% endfor %}
     {% for r in calib.kinds %}{{ fitrow('all horizons: ' ~ r.kind, r) }}{% endfor %}
     {{ fitrow('everything', calib.all) }}
   </table></div>
+  {% if calib.bands %}
+  <h2 class="small" style="margin-top:12px">Return on investment by price band <span class="muted">Bürgi, Deng &amp; Whelan Figures 5–6, on these NFL prices; both sides of every quote</span></h2>
+  <div class="scroll"><table>
+    <tr><th>Price paid</th><th class="num">Taker: buy at the ask + taker fee</th><th class="num">Maker: filled at the bid + maker fee</th></tr>
+    {% for b in calib.bands %}<tr><td>{{ b.band }}</td>
+      {% for who in ('taker', 'maker') %}{% set x = b[who] %}<td class="num">{% if x %}<span class="{{ 'pos' if x.roi - 1.96 * x.se > 0 else 'neg' if x.roi + 1.96 * x.se < 0 else '' }}">{{ '%+.1f%%'|format(100 * x.roi) }}</span>
+        <span class="muted small">± {{ '%.1f'|format(196 * x.se) }} · n {{ x.n }}</span>{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}
+  </table></div>
+  <p class="small muted">The paper finds, across all Kalshi markets: takers lose at every price after fees (over 60% below 10¢); makers do far better
+    and earn about +2.6% buying at 50¢ and above. The maker column here assumes the resting bid was filled at the bid, so it ignores adverse
+    selection (fills are likelier when the price is about to move against you) and is an upper bound. Intervals are ±1.96 game-clustered standard errors.</p>
+  {% endif %}
   <div class="grid cols-2" style="margin-top:12px">
     <div><h2 class="small">Reliability: price vs how often YES won (all horizons)</h2><div class="legend" id="lg-rel"></div><div class="chart-box"><canvas id="ch-rel"></canvas></div></div>
     <div class="small muted" style="align-self:center">Points on the diagonal mean a price of x¢ won x% of the time. Points below the diagonal on the left mean cheap contracts won less often than their price, the favourite-longshot bias. Bars show ±1.96 standard errors of each bucket (independence assumed, so they're optimistic). Contracts from the same game are correlated, so judge the fit by the clustered intervals in the table.</div>

@@ -69,12 +69,16 @@ STRATEGIES = {
     },
     "longshot": {
         "name": "Favorite-longshot fade",
-        "cite": "Burgi, Deng & Whelan (2025/26); Le (2026); Becker (2026)",
-        "summary": "Model-free. Recalibrates the Kalshi price with p = logistic(slope x logit(price)). A slope "
-                   "above 1 says cheap contracts are overpriced and favorites underpriced, which is the bias "
-                   "the papers measure. The bias is scaled down as kickoff approaches, because calibration "
-                   "improves near expiry (Le's horizon effect). By default it only buys NO, the side Becker "
-                   "finds YES-buyers overpay against.",
+        "cite": "Burgi, Deng & Whelan (2026, GWU WP 2026-001); Le (2026); Becker (2026); Moshrefi (2026)",
+        "summary": "Model-free. Recalibrates the Kalshi price for the favorite-longshot bias, either with "
+                   "p = logistic(slope x logit(price)) or with Burgi, Deng & Whelan's linear Mincer-Zarnowitz "
+                   "correction p = price + alpha + psi x price (their all-Kalshi estimate: alpha -1.74c, psi 0.034). "
+                   "Cheap contracts are overpriced and favorites underpriced. The bias can be scaled down as kickoff "
+                   "approaches (Le's horizon effect; Burgi-Deng-Whelan find instead that it does not fade by day, and "
+                   "Moshrefi finds sports prices calibrated until the last minutes of play). The paper finds takers "
+                   "lose after fees at every price while makers buying at 50c and over earn about +2.6%, so the "
+                   "strategy can rest a bid (maker mode) instead of paying the ask. By default it only buys NO, the "
+                   "side Becker finds YES-buyers overpay against.",
         "order": "take", "default_on": False,
         "params": {
             **_c(min_ev=0.01, min_edge=0.01, min_price=0.05, max_price=0.95),
@@ -89,6 +93,19 @@ STRATEGIES = {
                             help="from the calibration study (Tuning page), only where it beats raw prices out of "
                                  "sample; otherwise prices are taken at face value. The slope above is used only "
                                  "until a study has been run, or when this is 0"),
+            "form": dict(d=0, lo=0, hi=1, step=1, label="Correction: logistic slope (0) or linear Mincer-Zarnowitz (1)",
+                         help="1 = Burgi, Deng & Whelan eq. 3: p = price + alpha + psi x price"),
+            "mz_alpha": dict(d=-0.0174, lo=-0.1, hi=0.1, step=0.0005, label="Mincer-Zarnowitz alpha ($)",
+                             help="paper Table 4: -1.736c on all Kalshi contracts"),
+            "mz_psi": dict(d=0.034, lo=0, hi=0.2, step=0.001, label="Mincer-Zarnowitz psi",
+                           help="paper Table 4: 0.034. alpha -0.0174 / psi 0.034: 10c -> 8.6%, 90c -> 91.3%"),
+            "make": dict(d=0, lo=0, hi=1, step=1, label="Maker mode: rest a bid instead of taking (1 = yes)",
+                         help="Burgi, Deng & Whelan: makers -9.6% vs takers -31.5% on average; makers buying at "
+                              "50c+ earn ~+2.6%. Pays the maker fee only if filled; fills are not guaranteed"),
+            "improve": dict(d=0.0, lo=0, hi=0.10, step=0.01, label="Maker mode: improve the best bid by ($)",
+                            help="0 = join the best bid; never crosses the spread"),
+            "ttl_min": dict(d=30, lo=1, hi=1440, step=5, label="Maker mode: cancel unfilled orders after (min)"),
+            "requote": dict(d=0.02, lo=0.01, hi=0.20, step=0.01, label="Maker mode: re-price when target moves by ($)"),
         },
     },
     "maker": {
@@ -377,7 +394,11 @@ def calibrated(c, env, cfg):
                 return m, "study: no bias that holds out of sample"
             return sigmoid(a + b * logit(m)), f"fitted a {a:+.2f} b {b:.2f} @ {h:.0f}h"
     full = cfg["horizon_h"] <= 0 or h >= cfg["horizon_h"]
-    slope = cfg["slope"] if full else 1 + (cfg["slope"] - 1) * (h / cfg["horizon_h"])
+    scale = 1.0 if full else h / cfg["horizon_h"]
+    if cfg.get("form", 0):
+        a, psi = scale * cfg.get("mz_alpha", -0.0174), scale * cfg.get("mz_psi", 0.034)
+        return calibration.mz_prob(m, a, psi), f"Mincer-Zarnowitz a {a * 100:+.2f}c psi {psi:.3f}"
+    slope = 1 + (cfg["slope"] - 1) * scale
     return sigmoid(slope * logit(m)), f"slope {slope:.2f}"
 
 
@@ -391,10 +412,31 @@ def run_longshot(cfg, env):
         w = cfg["model_weight"] if mp is not None else 0
         p = (1 - w) * p_cal + w * (mp or 0)
         why = f"mid {mid(c):.2f} -> calibrated {p_cal:.3f} ({how})"
-        for o in take_sides("longshot", cfg, env, c, p, why, needs_model=w > 0):
+        sides = make_sides("longshot", cfg, env, c, p, why, needs_model=w > 0) if cfg.get("make") else \
+            take_sides("longshot", cfg, env, c, p, why, needs_model=w > 0)
+        for o in sides:
             if cfg["no_only"] and o["side"] != "NO":
                 continue
             out.append(o)
+    return out
+
+
+def make_sides(sid, cfg, env, c, p_yes, why, needs_model=False):
+    """Resting (maker) candidates: buy YES with a bid at best bid + improve (below the ask); buy NO with a YES
+    ask at best ask - improve (above the bid). Maker fee; the engine cancels / re-prices them like the maker's."""
+    out = []
+    bid, ask = c.get("yes_bid"), c.get("yes_ask")
+    if not bid or not ask or ask - bid < 0.01 - 1e-9:
+        return out
+    imp = cfg.get("improve", 0)
+    yes_px = round(min(bid + imp, ask - 0.01), 2)
+    if 0.01 <= yes_px < ask:
+        out.append(candidate(sid, cfg, env, c, "YES", yes_px, p_yes, env["fee_make"], "make", why,
+                             book_side="bid", api_price=yes_px, needs_model=needs_model))
+    ask_px = round(max(ask - imp, bid + 0.01), 2)
+    if bid < ask_px <= 0.99:
+        out.append(candidate(sid, cfg, env, c, "NO", round(1 - ask_px, 4), 1 - p_yes, env["fee_make"], "make", why,
+                             book_side="ask", api_price=ask_px, needs_model=needs_model))
     return out
 
 

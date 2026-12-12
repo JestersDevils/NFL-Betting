@@ -133,6 +133,32 @@ STRATEGY = {
                     "The study fits P(YES) = logistic(a + b·logit(mid)) by hours to kickoff and market type, and a "
                     "fit is used only where it beat raw prices on held-out games. Where nothing held up, the price "
                     "is taken at face value and this strategy will rarely trade."),
+        "form": ("Which bias correction to use: 0 = logistic slope, 1 = linear Mincer–Zarnowitz.",
+                 "Bürgi, Deng & Whelan ('Makers and Takers', GWU WP 2026-001) test prices with the regression "
+                 "(won − price) = α + ψ × price. A negative α with a positive ψ is the favourite-longshot pattern: "
+                 "cheap contracts win less often than their price, expensive ones more often. 1 uses p = price + α + ψ "
+                 "× price. Both corrections are scaled down near kickoff by the horizon setting."),
+        "mz_alpha": ("Mincer–Zarnowitz intercept α, in dollars.",
+                     "The paper's estimate on 156,986 Kalshi YES prices is −1.736¢ (−0.0174). With ψ 0.034 the "
+                     "correction crosses zero near 51¢: a 10¢ contract becomes 8.6%, a 90¢ contract 91.3%. The "
+                     "calibration study on the Tuning page reports the NFL estimate. On 479 NFL games (2025–2026, "
+                     "329,381 one-minute pre-game prices) it was α −0.49¢, ψ 0.017, Wald p 0.83: NFL pre-game "
+                     "prices showed no bias that held up, so takers mostly lose the fee and spread."),
+        "mz_psi": ("Mincer–Zarnowitz slope ψ.",
+                   "The paper's estimate is 0.034 (Table 4); by year it ranges 0.021–0.048, smallest in 2025 (the bias "
+                   "may be fading). 0 with α 0 = no correction."),
+        "make": ("1 = rest a limit order at the bid instead of buying at the ask.",
+                 "Bürgi, Deng & Whelan find takers average −31.5% and makers −9.6% across Kalshi, and that takers lose "
+                 "after fees at every price, while makers buying at 50¢ and over earn about +2.6%. The bias alone is "
+                 "smaller than the taker fee plus spread for favourites, so the fade is more likely to pay as a maker. "
+                 "Orders are not guaranteed to fill, and fills come more often just before the price moves against "
+                 "you. Resting orders get the same pauses as the maker strategy (inactives window, injury news)."),
+        "improve": ("Maker mode: how far inside the best bid to rest the order ($).",
+                    "0 joins the best price. Never crosses the spread."),
+        "ttl_min": ("Maker mode: cancel an unfilled order after this many minutes.",
+                    "Every scan also cancels it if the edge is gone or inside the kickoff cutoff."),
+        "requote": ("Maker mode: re-price a resting order when the target price moves this much.",
+                    "Smaller follows the book more closely but cancels and replaces more often."),
     },
     "maker": {
         "improve": ("How far inside the best bid/ask to rest the order ($).",

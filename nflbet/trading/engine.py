@@ -643,29 +643,35 @@ class Engine:
         return n
 
     def manage_resting(self, s):
-        """Cancel maker orders that timed out, need re-pricing, lost their edge, or are inside the cutoff."""
-        cfg = strategies.settings()["maker"]
-        want = {(o["ticker"], o["side"]): o for o in self.opps if o.get("strategy") == "maker"}
+        """Cancel maker orders that timed out, need re-pricing, lost their edge, or are inside the cutoff.
+        Works for every strategy that rests orders (maker; longshot in maker mode): each order is managed
+        with its own strategy's time-to-live and re-price step (the maker strategy's when it has none)."""
+        st = strategies.settings()
+        mcfg = st["maker"]
+        want = {(o.get("strategy"), o["ticker"], o["side"]): o for o in self.opps if o.get("order") == "make"}
         penv = {"games": self.games, "news": self._news(), "hist": self._hist(2)}
         now = datetime.now(timezone.utc)
         for r in self.resting(s):
+            sid = r.get("strategy") if r.get("strategy") in st else "maker"
+            cfg = st[sid]
+            ttl, requote = cfg.get("ttl_min", mcfg["ttl_min"]), cfg.get("requote", mcfg["requote"])
             age = now - datetime.fromisoformat(r["ts"])
             ko = self._kickoff(r["game_id"])
-            o = want.get((r["ticker"], r["side"]))
+            o = want.get((sid, r["ticker"], r["side"]))
             reason = None
             if s["killed"]:
                 reason = "kill switch"
             elif ko and ko - now < timedelta(minutes=s["cutoff_min"]):
                 reason = "kickoff cutoff"
             elif not cfg["enabled"]:
-                reason = "maker strategy disabled"
-            elif age > timedelta(minutes=cfg["ttl_min"]):
-                reason = f"time-to-live {cfg['ttl_min']} min"
-            elif strategies.maker_pause(r["game_id"], r["ticker"], cfg, penv):
-                reason = strategies.maker_pause(r["game_id"], r["ticker"], cfg, penv)
+                reason = f"{sid} strategy disabled"
+            elif age > timedelta(minutes=ttl):
+                reason = f"time-to-live {ttl:g} min"
+            elif strategies.maker_pause(r["game_id"], r["ticker"], mcfg, penv):
+                reason = strategies.maker_pause(r["game_id"], r["ticker"], mcfg, penv)
             elif o is None or o["edge"] < o["min_edge"]:
                 reason = "edge gone"
-            elif abs(o["api_price"] - (r["api_price"] or 0)) >= cfg["requote"] - 1e-9:
+            elif abs(o["api_price"] - (r["api_price"] or 0)) >= requote - 1e-9:
                 reason = "re-price"
             if reason:
                 try:

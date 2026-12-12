@@ -303,6 +303,109 @@ def _fit_rows(rows):
            "avg_price": sum(r["price"] for r in rows) / len(rows)}
     if ps_cv:
         out["brier_cal"], out["logloss_cal"] = _scores(ps_cv, ys)
+    out.update(_mz_rows(rows))
+    return out
+
+
+def _solve2(m, v):
+    det = m[0][0] * m[1][1] - m[0][1] * m[1][0]
+    if abs(det) < 1e-15:
+        return None
+    return ((m[1][1] * v[0] - m[0][1] * v[1]) / det, (-m[1][0] * v[0] + m[0][0] * v[1]) / det)
+
+
+def _ols_mz(xs, ys, groups):
+    """Mincer-Zarnowitz regression (Burgi, Deng & Whelan eq. 3): y - p = alpha + psi * p, by OLS, with
+    cluster-robust (by game) covariance and the Wald test of alpha = psi = 0 (price an unbiased forecast).
+    -> (alpha, psi, se_alpha, se_psi, wald_p) or None."""
+    n = len(xs)
+    sx, sxx = sum(xs), sum(x * x for x in xs)
+    d = [y - x for x, y in zip(xs, ys)]
+    xtx = ((n, sx), (sx, sxx))
+    coef = _solve2(xtx, (sum(d), sum(x * e for x, e in zip(xs, d))))
+    if coef is None:
+        return None
+    al, ps = coef
+    det = n * sxx - sx * sx
+    inv = ((sxx / det, -sx / det), (-sx / det, n / det))
+    meat = {}
+    for x, e, g in zip(xs, d, groups):
+        r = e - al - ps * x
+        s = meat.setdefault(g, [0.0, 0.0])
+        s[0] += r
+        s[1] += r * x
+    m = [[sum(s[i] * s[j] for s in meat.values()) for j in (0, 1)] for i in (0, 1)]
+    t = [[sum(inv[i][k] * m[k][j] for k in (0, 1)) for j in (0, 1)] for i in (0, 1)]
+    v = [[sum(t[i][k] * inv[k][j] for k in (0, 1)) for j in (0, 1)] for i in (0, 1)]
+    w = _solve2(v, (al, ps))
+    wald = al * w[0] + ps * w[1] if w else None
+    return al, ps, math.sqrt(max(v[0][0], 0)), math.sqrt(max(v[1][1], 0)), \
+        (math.exp(-wald / 2) if wald is not None else None)   # chi-square(2) tail
+
+
+def mz_prob(price, alpha, psi):
+    """Price corrected by a Mincer-Zarnowitz fit: P(YES) = p + alpha + psi * p."""
+    return min(max(price + alpha + psi * price, 0.005), 0.995)
+
+
+def _mz_rows(rows):
+    xs = [r["price"] for r in rows]
+    ys = [r["result"] for r in rows]
+    groups = [_game_key(r) for r in rows]
+    f = _ols_mz(xs, ys, groups)
+    if not f:
+        return {}
+    out = {"mz_alpha": f[0], "mz_psi": f[1], "mz_se_alpha": f[2], "mz_se_psi": f[3], "mz_p": f[4]}
+    fold = [int(hashlib.md5(g.encode()).hexdigest(), 16) % 2 for g in groups]
+    ps_cv = [None] * len(rows)
+    for k in (0, 1):
+        tr = [i for i in range(len(rows)) if fold[i] != k]
+        g = _ols_mz([xs[i] for i in tr], [ys[i] for i in tr], [groups[i] for i in tr]) if len(tr) >= 30 else None
+        if not g:
+            return out
+        for i in range(len(rows)):
+            if fold[i] == k:
+                ps_cv[i] = mz_prob(xs[i], g[0], g[1])
+    out["brier_mz"], out["logloss_mz"] = _scores(ps_cv, ys)
+    return out
+
+
+def returns_by_band(rows, taker_rate, maker_rate):
+    """Burgi, Deng & Whelan Figures 5-6 on NFL contracts: average return on investment by 10c price band,
+    both sides of every quote. Taker buys at the ask and pays the taker fee; the maker line is what a resting
+    bid earned IF it was filled at the bid (maker fee charged; adverse selection ignored, so it is an upper
+    bound). Return = (Y - P - C) / (P + C), C = the fee per contract on a 100-lot (paper eq. 2).
+    Standard errors are clustered by game."""
+    def fee1(p, rate):
+        return math.ceil(rate * 100 * p * (1 - p) * 100 - 1e-9) / 100 / 100
+    bands = {}
+    for r in rows:
+        if r.get("bid") is None or r.get("ask") is None:
+            continue
+        g = _game_key(r)
+        y = r["result"]
+        for who, rate, px_yes, px_no in (("taker", taker_rate, r["ask"], 1 - r["bid"]),
+                                         ("maker", maker_rate, r["bid"], 1 - r["ask"])):
+            for p, win in ((px_yes, y), (px_no, 1 - y)):
+                if not (0.005 < p < 0.995):
+                    continue
+                c = fee1(p, rate)
+                b = min(int((round(p * 100) - 1) // 10), 9)
+                bands.setdefault((who, b), []).append(((win - p - c) / (p + c), g))
+    out = []
+    for b in range(10):
+        row = {"band": f"{b * 10 + 1}-{b * 10 + 10}c"}
+        for who in ("taker", "maker"):
+            obs = bands.get((who, b), [])
+            if len(obs) < 20:
+                continue
+            mean = sum(x for x, _ in obs) / len(obs)
+            cl = {}
+            for x, g in obs:
+                cl[g] = cl.get(g, 0.0) + (x - mean)
+            se = math.sqrt(sum(v * v for v in cl.values())) / len(obs)
+            row[who] = {"n": len(obs), "roi": mean, "se": se}
+        out.append(row)
     return out
 
 
@@ -338,6 +441,9 @@ def fit():
             res["kinds"].append({"kind": kind, **_fit_rows(sub)})
     res["all"] = _fit_rows(rows)
     res["reliability"]["all"] = _reliability(rows)
+    from ..model import tuning
+    t = tuning.get()
+    res["bands"] = returns_by_band(rows, t["kalshi_fee_rate"], t["kalshi_maker_fee_rate"])
     db.set_meta("calibration_fit", res)
     return res
 
