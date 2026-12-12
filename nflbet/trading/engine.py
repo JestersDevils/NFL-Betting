@@ -51,6 +51,9 @@ DEFAULTS = {
     # Langford & Pennock), so the fraction is how much you trust the edge.
     "sizing": "fixed", "kelly_fraction": 0.25,
     "cutoff_min": 10,          # stop trading this many minutes before kickoff
+    # demo/live opening trades: rest a post-only limit order (maker fee, no spread) this many seconds before
+    # buying whatever is still unfilled at the original taker price. 0 = take immediately
+    "maker_first_sec": 20,
     "max_stale_min": 180,      # model inputs must have refreshed within this window
     "kinds": ["game", "spread", "total"],
     "paper_bankroll": 1000.0,
@@ -103,7 +106,7 @@ class Engine:
                   "kelly_fraction"):
             if form.get(k) not in (None, ""):
                 s[k] = max(0.0, float(form[k]))
-        for k in ("cutoff_min", "max_stale_min", "max_positions_per_game"):
+        for k in ("cutoff_min", "max_stale_min", "max_positions_per_game", "maker_first_sec"):
             if form.get(k) not in (None, ""):
                 s[k] = max(0, int(float(form[k])))
         s["min_price"] = min(max(s["min_price"], 0.01), 0.99)
@@ -111,6 +114,7 @@ class Engine:
         if form.get("sizing") in ("fixed", "kelly"):
             s["sizing"] = form["sizing"]
         s["kelly_fraction"] = min(max(s["kelly_fraction"], 0.0), 1.0)
+        s["maker_first_sec"] = min(s.get("maker_first_sec", 20), 120)
         for leg in ("tp", "sl"):
             if form.get(f"{leg}_type") in EXIT_TYPES:
                 s[f"{leg}_type"] = form[f"{leg}_type"]
@@ -517,29 +521,131 @@ class Engine:
             self._paper_open(o["ticker"], o["side"], o["game_id"], o["kind"], c.get("team"), c.get("strike"),
                              o["description"], count, count * o["price"], fees, rec["strategy"])
         else:
+            mk = {"filled": 0.0, "cost": 0.0, "fees": 0.0, "order_id": None, "note": None, "safe": True}
+            if not make and s.get("maker_first_sec", 0) > 0:
+                mk = self._maker_first(self.client(mode), o, count, s["maker_first_sec"])
+            rec["maker_fill"] = mk["filled"]
+            rest = int(round(count - mk["filled"]))
+            filled, side_cost, fees = mk["filled"], mk["cost"], mk["fees"]
+            notes = [mk["note"]] if mk["note"] else []
             try:
-                tif = "good_till_canceled" if make else "immediate_or_cancel"
-                resp, coid = self.client(mode).create_order(o["ticker"], o["book_side"], count, o["api_price"],
-                                                            time_in_force=tif)
-                filled = float(resp.get("fill_count") or 0)
-                avg = resp.get("average_fill_price")
-                avg_yes = float(avg) if avg is not None else None
-                rec.update(order_id=resp.get("order_id"), client_order_id=coid, fill_count=filled,
-                           avg_price=(avg_yes if o["side"] == "YES" else 1 - avg_yes) if avg_yes is not None else None,
-                           fees=float(resp.get("average_fee_paid") or 0) * filled)
-                if filled >= count:
+                if not mk["safe"]:
+                    # the maker order could not be confirmed cancelled: never risk buying the same size twice
+                    rec.update(order_id=mk["order_id"])
+                    rest = 0
+                if rest > 0:
+                    tif = "good_till_canceled" if make else "immediate_or_cancel"
+                    resp, coid = self.client(mode).create_order(o["ticker"], o["book_side"], rest, o["api_price"],
+                                                                time_in_force=tif)
+                    got = float(resp.get("fill_count") or 0)
+                    avg = resp.get("average_fill_price")
+                    avg_yes = float(avg) if avg is not None else None
+                    px = (avg_yes if o["side"] == "YES" else 1 - avg_yes) if avg_yes is not None else o["price"]
+                    filled += got
+                    side_cost += got * px
+                    fees += float(resp.get("average_fee_paid") or 0) * got
+                    rec.update(order_id=resp.get("order_id"), client_order_id=coid)
+                elif mk["order_id"]:
+                    rec.update(order_id=mk["order_id"])
+            except KalshiError as e:
+                rec.update(status="unknown" if e.status >= 500 or e.status == 408 else "rejected")
+                notes.append(str(e))
+            except Exception as e:  # timeout etc.: the order may exist - never auto-retry
+                rec.update(status="unknown")
+                notes.append(f"{type(e).__name__}: {e}")
+            rec.update(fill_count=filled, avg_price=side_cost / filled if filled else None, fees=fees)
+            if notes:
+                rec["error"] = " · ".join(notes)
+            if "status" not in rec or (filled > 0 and rec["status"] == "rejected"):
+                if not mk["safe"]:
+                    rec["status"] = "unknown"
+                elif filled >= count:
                     rec["status"] = "filled"
                 elif make:
                     rec["status"] = "resting"
                 else:
                     rec["status"] = "partial" if filled > 0 else "unfilled"
-            except KalshiError as e:
-                rec.update(status="unknown" if e.status >= 500 or e.status == 408 else "rejected", error=str(e))
-            except Exception as e:  # timeout etc.: the order may exist - never auto-retry
-                rec.update(status="unknown", error=f"{type(e).__name__}: {e}")
         self._log(rec)
         self._invalidate_portfolio()
         return rec
+
+    def _maker_first(self, cl, o, count, secs):
+        """Try to open as the maker before paying the taker fee: rest a post-only limit order one cent inside
+        this exchange's spread (never above the price the strategy accepted), wait up to `secs`, then cancel.
+        -> {filled, cost (side $), fees, order_id, note, safe}. safe=False when the order could not be confirmed
+        cancelled, so the caller must not buy the remainder."""
+        out = {"filled": 0.0, "cost": 0.0, "fees": 0.0, "order_id": None, "note": None, "safe": True}
+        try:
+            m = cl.markets([o["ticker"]]).get(o["ticker"]) or {}
+        except Exception as e:  # noqa: BLE001
+            out["note"] = f"maker-first skipped (no quote: {type(e).__name__})"
+            return out
+        bid, ask = markets._px(m, "yes_bid"), markets._px(m, "yes_ask")
+        bid = bid if bid and 0 < bid < 1 else None
+        ask = ask if ask and 0 < ask < 1 else None
+        if o["book_side"] == "bid":            # buy YES: rest a bid
+            if ask is None:
+                out["note"] = "maker-first skipped (no ask)"
+                return out
+            yp = round(min((bid + 0.01) if bid is not None else ask - 0.01, ask - 0.01, o["api_price"]), 2)
+            ok = 0 < yp < ask
+            side_px = yp
+        else:                                  # buy NO: rest a YES ask (sell YES)
+            if bid is None:
+                out["note"] = "maker-first skipped (no bid)"
+                return out
+            yp = round(max((ask - 0.01) if ask is not None else bid + 0.01, bid + 0.01, o["api_price"]), 2)
+            ok = bid < yp < 1
+            side_px = 1 - yp
+        if not ok:
+            out["note"] = "maker-first skipped (spread too tight to rest inside)"
+            return out
+        try:
+            resp, _ = cl.create_order(o["ticker"], o["book_side"], count, yp, time_in_force="good_till_canceled",
+                                      post_only=True)
+        except KalshiError as e:
+            out["note"] = f"maker-first not placed ({'would cross' if 'cross' in str(e) else e})"
+            return out
+        except Exception as e:  # noqa: BLE001  the order may exist: do not follow with a taker order
+            out.update(safe=False, note=f"maker-first order state unknown ({type(e).__name__}) - taker step skipped")
+            return out
+        oid = resp.get("order_id")
+        out["order_id"] = oid
+
+        def filled_now():
+            od = cl.get_order(oid)
+            return float(od.get("fill_count_fp") or od.get("fill_count") or 0), od.get("status")
+
+        got, status = float(resp.get("fill_count") or 0), resp.get("status")
+        end = time.monotonic() + secs
+        while got < count and status != "executed" and time.monotonic() < end:
+            time.sleep(min(2.0, max(end - time.monotonic(), 0)))
+            try:
+                got, status = filled_now()
+            except Exception:  # noqa: BLE001  reads lag writes (404 right after create): keep waiting
+                pass
+        if got < count and status != "executed":
+            try:
+                cl.cancel_order(oid, o["ticker"])
+            except Exception as e:  # noqa: BLE001  already gone (filled or cancelled) is fine; checked below
+                log.info("maker-first cancel: %s", e)
+            status = None
+            for _ in range(3):
+                try:
+                    got, status = filled_now()
+                    if status in ("canceled", "cancelled", "executed"):
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1)
+            if status not in ("canceled", "cancelled", "executed"):
+                out["safe"] = False
+        got = min(got, count)
+        rate_make = self.fee_rates()[1]
+        out.update(filled=got, cost=got * side_px, fees=markets.fee(got, side_px, rate_make) if got else 0.0)
+        out["note"] = (f"maker-first: {got:g}/{count} filled at {side_px * 100:.0f}c in {secs}s"
+                       + ("" if out["safe"] else " - cancel not confirmed, taker step skipped"))
+        return out
 
     @staticmethod
     def _paper_open(ticker, side, gid, kind, team, strike, desc, count, cost, fees, strategy):

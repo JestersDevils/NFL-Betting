@@ -90,6 +90,7 @@
         <label title="{{ setting_tip('limits', 'max_spread') }}">Max bid/ask spread to take ($) {{ help_q('limits', 'max_spread') }}<input name="max_spread" type="number" step="0.01" min="0" max="1"></label>
         <label title="{{ setting_tip('limits', 'min_volume') }}">Min contract volume {{ help_q('limits', 'min_volume') }}<input name="min_volume" type="number" step="1" min="0"></label>
         <label title="{{ setting_tip('limits', 'cutoff_min') }}">Stop trading before kickoff (min) {{ help_q('limits', 'cutoff_min') }}<input name="cutoff_min" type="number" step="1" min="0"></label>
+        <label title="{{ setting_tip('limits', 'maker_first_sec') }}">Try as maker first (seconds, 0 = off) {{ help_q('limits', 'maker_first_sec') }}<input name="maker_first_sec" type="number" step="1" min="0" max="120"></label>
         <label title="{{ setting_tip('limits', 'max_stale_min') }}">Max model staleness (min) {{ help_q('limits', 'max_stale_min') }}<input name="max_stale_min" type="number" step="1" min="10"></label>
         <label title="{{ setting_tip('limits', 'paper_bankroll') }}">Paper bankroll ($) {{ help_q('limits', 'paper_bankroll') }}<input name="paper_bankroll" type="number" step="1" min="0"></label>
       </div>

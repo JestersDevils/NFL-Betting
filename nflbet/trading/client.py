@@ -113,8 +113,10 @@ class KalshiClient:
 
     # ---------------------------------------------------------------- orders (V2)
     def create_order(self, ticker, book_side, count, yes_price, time_in_force="immediate_or_cancel",
-                     client_order_id=None, reduce_only=False):
-        """book_side 'bid' = buy YES at yes_price; 'ask' = sell YES at yes_price (= buy NO at 1 - yes_price)."""
+                     client_order_id=None, reduce_only=False, post_only=False):
+        """book_side 'bid' = buy YES at yes_price; 'ask' = sell YES at yes_price (= buy NO at 1 - yes_price).
+        post_only (good_till_canceled only): Kalshi rejects the order (400 "post only cross") rather than let it
+        take liquidity, so it can only ever fill as the maker."""
         body = {
             "ticker": ticker,
             "side": book_side,
@@ -126,6 +128,8 @@ class KalshiClient:
         }
         if reduce_only:  # closing orders can only shrink a position (Kalshi requires IOC with this)
             body["reduce_only"] = True
+        if post_only:
+            body["post_only"] = True
         return self._req("POST", "/portfolio/events/orders", body=body), body["client_order_id"]
 
     def cancel_order(self, order_id, ticker):

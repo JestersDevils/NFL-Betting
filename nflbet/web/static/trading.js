@@ -135,8 +135,8 @@ function render(st) {
         <td class="num">${k.clv_n ? pct(k.clv_pos) + ` <span class="muted small">n=${k.clv_n}</span>` : "–"}</td>` +
         (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
   // order log
-  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Error</th></tr>` +
-    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}</span></td>
+  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Note</th></tr>` +
+    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}${o.maker_fill ? ` · ${Number(o.maker_fill).toFixed(0)} as maker` : ""}</span></td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${o.count}</td>
       <td class="num">${cents(o.price)}</td><td class="num">${o.ev?.toFixed(3) ?? ""}</td>
       <td><span class="badge ${o.status === "filled" ? "good" : ["partial", "resting"].includes(o.status) ? "warn" : ["unfilled", "cancelled", "done"].includes(o.status) ? "neutral" : "bad"}">${esc(o.status)}</span></td>
@@ -152,7 +152,7 @@ function render(st) {
   // forms (fill once so polling never overwrites what you're typing)
   if (!formFilled) {
     const f = $("limits-form");
-    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "max_stale_min", "paper_bankroll", "kelly_fraction", "sizing", "tp_type", "tp_value", "sl_type", "sl_value", "exit_confirm"])
+    for (const k of ["stake", "max_per_game", "max_total", "daily_loss_limit", "max_drawdown", "max_positions_per_game", "max_spread", "min_volume", "cutoff_min", "maker_first_sec", "max_stale_min", "paper_bankroll", "kelly_fraction", "sizing", "tp_type", "tp_value", "sl_type", "sl_value", "exit_confirm"])
       f.elements[k].value = s[k];
     f.elements["exit_in_game"].checked = !!s.exit_in_game;
     for (const k of ["game", "spread", "total"]) f.elements["kind_" + k].checked = s.kinds.includes(k);
