@@ -20,6 +20,12 @@ def start_scheduler():
     from apscheduler.schedulers.background import BackgroundScheduler
 
     sched = BackgroundScheduler(daemon=True)
+    if Config.ODDS_API_KEY:     # the Sports lead-lag collector, if it was running when the app last stopped
+        from nflbet import sports
+        try:
+            sports.resume(Config.ODDS_API_KEY)
+        except Exception as e:  # noqa: BLE001
+            print("sports collector could not restart:", e)
     sched.add_job(refresh.refresh_all, "interval", minutes=Config.REFRESH_INTERVAL_MINUTES,
                   id="refresh", max_instances=1, coalesce=True)
     sched.add_job(ENGINE.cycle, "interval", seconds=Config.TRADING_INTERVAL_SECONDS,

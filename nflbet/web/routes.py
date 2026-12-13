@@ -542,3 +542,123 @@ def del_expert(pid):
 @bp.app_template_global()
 def phi(price):
     return payout(price)
+
+
+# ------------------------------------------------------------------ sports lead-lag (sportsbooks vs Kalshi)
+SPORTS_DEFAULT = ["NFL", "NBA", "NHL", "College football", "College basketball (men)"]
+_sports_job = {"running": False, "result": None, "params": None, "error": None, "at": None}
+
+
+def _sports_view(a):
+    """The analysis as plain rows for the template."""
+    if a is None:
+        return None
+    out = {"notes": list(a.notes[:5]), "summary": [], "columns": [], "test": [], "trades": [], "events": len(a.events)}
+    if len(a.summary):
+        out["columns"] = list(a.summary.columns)
+        out["summary"] = a.summary.astype(object).where(a.summary.notna(), None).to_dict("records")
+    t = a.trades
+    if len(t):
+        for col in [c for c in t.columns if c.startswith("pnl_")]:
+            x = t[col].dropna()
+            if len(x):
+                out["test"].append({"exit": col.replace("pnl_", "after ").replace("after result", "at the result"),
+                                    "trades": len(x), "avg_cents": round(float(x.mean()) * 100, 2),
+                                    "win": round(float((x > 0).mean()) * 100, 1), "total": round(float(x.sum()), 2)})
+        out["trades_n"] = len(t)
+    return out
+
+
+@bp.route("/sports")
+def sports_page():
+    from .. import sports
+    col = sports.collector()
+    key = Config.ODDS_API_KEY
+    if key and sports.resume(key):
+        flash("Sports collector started again (it was running when the app last closed).")
+    chosen = (col.cfg.leagues if col.cfg else None) or sports.read_json(sports.STATE_FILE).get("leagues") \
+        or SPORTS_DEFAULT
+    job = {**_sports_job, "view": _sports_view(_sports_job["result"])}
+    return render_template("sports.html", leagues=list(sports.LEAGUES), chosen=chosen, has_key=bool(key),
+                           job=job, status=_sports_status())
+
+
+def _sports_status():
+    from .. import sports
+    s = sports.collector().state
+    try:
+        n = sports.counts()
+    except Exception as e:  # noqa: BLE001 - e.g. the database is busy
+        n = {"snapshots": "?", "games": "?", "matched": "?", "error": str(e)}
+    nxt = {lg: datetime.fromtimestamp(t).strftime("%a %H:%M") for lg, t in s.get("next", {}).items()}
+    return {"running": s["running"], "credits": (s.get("quota") or {}).get("remaining"), "counts": n,
+            "error": s.get("error"), "next": nxt if s["running"] else {}, "log": s["log"][:80],
+            "analysing": _sports_job["running"]}
+
+
+@bp.route("/api/sports/status")
+def sports_status():
+    return jsonify(_sports_status())
+
+
+@bp.post("/sports/start")
+def sports_start():
+    from .. import sports
+    leagues = [lg for lg in request.form.getlist("leagues") if lg in sports.LEAGUES]
+    if not Config.ODDS_API_KEY:
+        flash("Add your Odds API key on the Settings page first.")
+    elif not leagues:
+        flash("Pick at least one league.")
+    else:
+        sports.collector().start(sports.CollectConfig(key=Config.ODDS_API_KEY, leagues=leagues))
+    return redirect(url_for("main.sports_page"))
+
+
+@bp.post("/sports/stop")
+def sports_stop():
+    from .. import sports
+    sports.collector().stop()
+    return redirect(url_for("main.sports_page"))
+
+
+@bp.post("/sports/snapshot")
+def sports_snapshot():
+    from .. import sports
+    leagues = [lg for lg in request.form.getlist("leagues") if lg in sports.LEAGUES]
+    if not Config.ODDS_API_KEY or not leagues:
+        flash("Needs the Odds API key and at least one league.")
+        return redirect(url_for("main.sports_page"))
+    col = sports.collector()
+
+    def work():
+        col.cfg = col.cfg or sports.CollectConfig(key=Config.ODDS_API_KEY, leagues=leagues)
+        for lg in leagues:
+            try:
+                col.log(col.snapshot(lg))
+            except Exception as e:  # noqa: BLE001
+                col.log(f"{lg}: {e}")
+    threading.Thread(target=work, daemon=True, name="sports-snapshot").start()
+    flash(f"Taking a snapshot of {', '.join(leagues)} (1 credit each) - see the log below.")
+    return redirect(url_for("main.sports_page"))
+
+
+@bp.post("/sports/analyse")
+def sports_analyse():
+    from .. import sports
+    if _sports_job["running"]:
+        flash("An analysis is already running.")
+        return redirect(url_for("main.sports_page"))
+    lg = request.form.get("league") or "All"
+    window = min(max(int(float(request.form.get("window") or 30)), 5), 120)
+    gap = min(max(float(request.form.get("gap") or 3), 1), 20)
+    _sports_job.update(running=True, error=None, params={"league": lg, "window": window, "gap": gap})
+
+    def work():
+        try:
+            _sports_job["result"] = sports.analyse(None if lg == "All" else lg, window=window, min_gap=gap / 100)
+        except Exception as e:  # noqa: BLE001
+            _sports_job["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            _sports_job.update(running=False, at=datetime.now().strftime("%a %H:%M"))
+    threading.Thread(target=work, daemon=True, name="sports-analyse").start()
+    return redirect(url_for("main.sports_page"))

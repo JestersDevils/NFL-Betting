@@ -14,6 +14,7 @@
     <a href="{{ url_for('main.index') }}" class="{{ 'active' if request.endpoint in ('main.index','main.game') }}">This week</a>
     <a href="{{ url_for('main.history') }}" class="{{ 'active' if request.endpoint == 'main.history' }}">Results history</a>
     <a href="{{ url_for('main.sources') }}" class="{{ 'active' if request.endpoint == 'main.sources' }}">Sources</a>
+    <a href="{{ url_for('main.sports_page') }}" class="{{ 'active' if request.endpoint == 'main.sports_page' }}">Sports lead-lag</a>
     <a href="{{ url_for('main.settings') }}" class="{{ 'active' if request.endpoint == 'main.settings' }}">Settings</a>
     <a href="{{ url_for('main.tuning_page') }}" class="{{ 'active' if request.endpoint == 'main.tuning_page' }}">Tuning</a>
     <a href="{{ url_for('main.help_page') }}" class="{{ 'active' if request.endpoint == 'main.help_page' }}">Help</a>

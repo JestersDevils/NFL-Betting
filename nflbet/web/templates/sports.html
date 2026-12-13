@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Sports lead-lag · NFL Lines Lab{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Sportsbooks vs Kalshi: who leads?</h2>
+  <p class="small">Records the moneyline odds of the US sportsbooks (The Odds API) and Kalshi's game-winner prices at the
+    same moments for NFL, NBA, NHL, MLB, college football, men's college basketball and WNBA, then measures which market
+    moves first. Nothing is traded here. Each snapshot of one league costs 1 Odds API credit from the same monthly
+    budget as this app's own odds pulls; the collector only spends credits on leagues with a game in the next 24 hours or
+    in progress, and spreads them so they last the month.</p>
+  {% if not has_key %}<div class="flash">Add your Odds API key on the <a href="{{ url_for('main.settings') }}">Settings</a> page to start.</div>{% endif %}
+
+  <form method="post" action="{{ url_for('main.sports_start') }}" id="sports-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="small" style="margin:8px 0"><b>Leagues</b>
+      {% for lg in leagues %}<label style="margin-right:12px; white-space:nowrap"><input type="checkbox" name="leagues" value="{{ lg }}" {{ 'checked' if lg in chosen }}> {{ lg }}</label>{% endfor %}
+    </div>
+    <button type="submit" {{ 'disabled' if status.running or not has_key }} title="Runs in the app's server: it keeps collecting when this page is closed, and starts again by itself when the app is restarted, until you press Stop.">▶ Start collecting</button>
+    <button type="submit" formaction="{{ url_for('main.sports_stop') }}" {{ 'disabled' if not status.running }}>■ Stop</button>
+    <button type="submit" formaction="{{ url_for('main.sports_snapshot') }}" {{ 'disabled' if not has_key }} title="A snapshot of every ticked league right away (1 credit each)">📸 One snapshot now</button>
+  </form>
+</div>
+
+<div class="tiles">
+  <div class="tile"><div class="label">Collecting</div><div class="value" id="s-run">{{ 'yes' if status.running else 'no' }}</div></div>
+  <div class="tile" title="The Odds API credits left this month"><div class="label">Credits left</div><div class="value" id="s-credits">{{ status.credits or '–' }}</div></div>
+  <div class="tile"><div class="label">Snapshots</div><div class="value" id="s-snaps">{{ status.counts.snapshots }}</div></div>
+  <div class="tile"><div class="label">Games</div><div class="value" id="s-games">{{ status.counts.games }}</div></div>
+  <div class="tile" title="Games found on both the books and Kalshi"><div class="label">Matched on Kalshi</div><div class="value" id="s-matched">{{ status.counts.matched }}</div></div>
+</div>
+<div class="small muted" id="s-next">{% if status.next %}Next snapshot: {% for lg, t in status.next.items() %}{{ lg }} {{ t }}{{ ' · ' if not loop.last }}{% endfor %}{% endif %}</div>
+<div class="flash" id="s-error" style="{{ '' if status.error else 'display:none' }}">{{ status.error or '' }}</div>
+<details class="card"><summary>Collection log</summary><pre class="small" id="s-log" style="white-space:pre-wrap">{{ status.log|join('\n') or '(empty)' }}</pre></details>
+
+<div class="card">
+  <h2>Who leads</h2>
+  <form method="post" action="{{ url_for('main.sports_analyse') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>League <select name="league"><option>All</option>{% for lg in leagues %}<option {{ 'selected' if job.params and job.params.league == lg }}>{{ lg }}</option>{% endfor %}</select></label>
+    <label title="How far before and after each bookmaker change Kalshi's price is compared">Window (min) <input type="number" name="window" min="5" max="120" step="5" value="{{ job.params.window if job.params else 30 }}" style="width:70px"></label>
+    <label title="Trading test: buy the cheaper side on Kalshi when the books' fair price differs from Kalshi's by at least this much">Trade when gap ≥ (cents) <input type="number" name="gap" min="1" max="20" step="1" value="{{ (job.params.gap|int) if job.params else 3 }}" style="width:60px"></label>
+    <button type="submit" {{ 'disabled' if job.running }} title="Reads Kalshi's 1-minute price history for every matched game (free) and runs the three tests">{{ 'Analysing…' if job.running else 'Analyse' }}</button>
+  </form>
+  {% if job.running %}<p class="small muted">Reading Kalshi's price history and comparing; this page reloads when it is done.</p>{% endif %}
+  {% if job.error %}<div class="flash">Analysis failed: {{ job.error }}</div>{% endif %}
+  {% set v = job.view %}
+  {% if not v and not job.running %}<p class="small muted">Press Analyse once some snapshots are saved. Every snapshot adds data; a few days of games give a first answer.</p>{% endif %}
+  {% if v %}
+    <p class="small muted">Analysed {{ job.at }}{% if job.params %} ({{ job.params.league }}, window {{ job.params.window }} min, gap {{ job.params.gap|int }}c){% endif %}.</p>
+    {% for n in v.notes %}<div class="small muted">{{ n }}</div>{% endfor %}
+    {% if v.summary %}
+    <div class="scroll"><table>
+      <tr>{% for c in v.columns %}<th>{{ c }}</th>{% endfor %}</tr>
+      {% for r in v.summary %}<tr>{% for c in v.columns %}<td class="{{ 'num' if r[c] is number }}">{% if r[c] is number %}{{ '%g'|format(r[c]|round(3)) }}{% else %}{{ r[c] if r[c] is not none else '' }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+    </table></div>
+    <p class="small muted"><b>Kalshi closed % / Books closed %</b>: when the two disagreed at a snapshot, the share of the gap
+      each side closed by the next snapshot; the side that closes the gap is following the other. <b>Kalshi moved before /
+      after</b>: when a bookmaker changed its price, how far Kalshi had already moved the same way in the window before, and
+      how far it moved in the window after. <b>Kalshi closes in N min</b>: share of the gap Kalshi closed within N minutes
+      of a snapshot.</p>
+    {% endif %}
+    {% if v.test %}
+    <h3>Trading test <span class="muted small">(Kalshi taker fees included; nothing is sent)</span></h3>
+    <table><tr><th>Exit</th><th class="num">Trades</th><th class="num">Avg profit (¢ / contract)</th><th class="num">Win rate</th><th class="num">Total ($ per contract)</th></tr>
+      {% for r in v.test %}<tr><td>{{ r.exit }}</td><td class="num">{{ r.trades }}</td><td class="num">{{ '%+.2f'|format(r.avg_cents) }}</td><td class="num">{{ r.win }}%</td><td class="num">{{ '%+.2f'|format(r.total) }}</td></tr>{% endfor %}
+    </table>
+    <p class="small muted">{{ v.trades_n }} test trades; {{ v.events }} bookmaker price changes compared.</p>
+    {% endif %}
+  {% endif %}
+</div>
+
+<script>
+(function () {
+  const analysing = {{ 'true' if job.running else 'false' }};
+  async function tick() {
+    try {
+      const s = await (await fetch("{{ url_for('main.sports_status') }}")).json();
+      document.getElementById("s-run").textContent = s.running ? "yes" : "no";
+      document.getElementById("s-credits").textContent = s.credits ?? "–";
+      document.getElementById("s-snaps").textContent = s.counts.snapshots;
+      document.getElementById("s-games").textContent = s.counts.games;
+      document.getElementById("s-matched").textContent = s.counts.matched;
+      const nxt = Object.entries(s.next || {}).map(([k, v]) => k + " " + v).join(" · ");
+      document.getElementById("s-next").textContent = nxt ? "Next snapshot: " + nxt : "";
+      const err = document.getElementById("s-error");
+      err.textContent = s.error || ""; err.style.display = s.error ? "" : "none";
+      document.getElementById("s-log").textContent = (s.log || []).join("\n") || "(empty)";
+      if (analysing && !s.analysing) location.reload();
+    } catch (e) { /* the server may be restarting */ }
+  }
+  setInterval(tick, analysing ? 4000 : 15000);
+})();
+</script>
+{% endblock %}

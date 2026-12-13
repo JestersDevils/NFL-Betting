@@ -62,6 +62,19 @@ Two ways to run it on a Mac:
 - **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, team stats from nflverse (EPA per play on offence and defence with league ranks, yards, turnovers and sacks per game, the starting QB's season and last three games, the leading rusher, receivers and pass rushers, depth-chart starters and the official injury report), injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
 - **Sources**: the status of each source, a manual refresh, and the expert articles found.
+- **Sports lead-lag**: measures whether the US sportsbooks or Kalshi move first on game-winner prices, for NFL, NBA,
+  NHL, MLB, college football, men's college basketball and WNBA. Nothing is traded there.
+  - **Collecting**: *Start collecting* runs in the app's server (it keeps going when the page is closed and starts
+    again by itself when the app restarts, until *Stop*). It snapshots a league only when it has a game in the next
+    24 hours or in progress, saving every book's moneyline (with the time that book last changed it) and Kalshi's
+    bid / ask at the same moment in `data/sports/sports.duckdb`. Each snapshot costs 1 Odds API credit from the same
+    key and monthly budget as the app's own odds pulls; the collector spreads what is left over the month (at least
+    15 minutes apart). Kalshi's prices are public and free.
+  - **Analyse** (per league, before the game and in play): *gap closing* (when the books' fair price and Kalshi
+    differ, which side closes the gap by the next snapshot), *book changes* (when a bookmaker changes its price, had
+    Kalshi already moved that way, or does it move after, from Kalshi's 1-minute history), and a *trading test*
+    (buy the cheaper side when the gap is at least N cents, sell after 5-60 minutes or hold to the result, after
+    Kalshi's taker fee). Games are matched by date and team names.
 - **Strategy results** (trading version): choose **All strategies** or any single strategy. Each view shows:
   - a summary: prices now, orders, CLV, open positions, and closed P&L with ROI (paper);
   - the open positions it opened, with the expectation at entry;
