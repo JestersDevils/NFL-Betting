@@ -9,7 +9,7 @@ from .. import db
 from ..config import Config
 from ..model import predictor, tuning
 from ..model import efficiency
-from ..sources import espn, experts, kalshi, nflread, odds_api, polymarket, weather
+from ..sources import espn, experts, kalshi, nflread, odds_api, polymarket, social, weather
 from ..teams import TEAMS
 from . import context, grading
 
@@ -375,7 +375,8 @@ def build_context(g, ctx):
         "poly_home_prob": pm.get("home_prob"),
         "fpi_home_prob": info.get("fpi_home_prob"),
         "elo": elo_t,
-        "injuries": db.query("SELECT * FROM injuries WHERE game_id=?", (gid,)),
+        "injuries": social.merge_injuries(gid, db.query("SELECT * FROM injuries WHERE game_id=?", (gid,)),
+                                          g.get("kickoff")),
         "starter_qbs": ctx["starter_qbs"],
         "rest": (nv["home_rest"], nv["away_rest"]) if nv else None,
         "weather": db.query_one("SELECT * FROM weather WHERE game_id=?", (gid,)),
@@ -468,6 +469,7 @@ def refresh_all(force_odds=False, force_experts=False):
         _step("Kalshi", pull_kalshi)
         _step("Polymarket (pricing only)", pull_polymarket)
         _step("Weather (Open-Meteo)", pull_weather)
+        _step("Insider posts (Bluesky / X)", social.pull)
         if force_experts or _due("last_experts_pull", Config.EXPERTS_INTERVAL_MINUTES):
             _step("CBS expert picks", pull_cbs_experts)
             _step("Expert articles", pull_article_experts)
@@ -478,3 +480,10 @@ def refresh_all(force_odds=False, force_experts=False):
     finally:
         db.set_meta("refresh_running", False)
         LOCK.release()
+
+
+def pull_social():
+    """Scheduler job (every SOCIAL_INTERVAL_MINUTES): insider posts only, outside the hourly refresh lock."""
+    if _step("Insider posts (Bluesky / X)", social.pull) and social.LAST_CHANGED:
+        # a player's status moved: re-price the site's picks now (the trading engine re-reads every minute)
+        _step("Predictions", run_predictions)

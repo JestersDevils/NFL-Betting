@@ -146,6 +146,16 @@ CREATE TABLE IF NOT EXISTS polymarket_quotes (     -- latest snapshot per game (
 CREATE INDEX IF NOT EXISTS ix_pmq ON polymarket_quotes(game_id);
 
 -- news that should pause resting maker quotes (injury status changes, big sportsbook moves)
+CREATE TABLE IF NOT EXISTS social_posts (     -- insider / news posts from Bluesky and X (sources/social.py)
+    id TEXT PRIMARY KEY, platform TEXT, account TEXT, handle TEXT, author TEXT, ts TEXT, text TEXT, url TEXT,
+    repost INTEGER, teams TEXT, players TEXT, game_ids TEXT, is_news INTEGER, fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_social_ts ON social_posts(ts);
+CREATE TABLE IF NOT EXISTS social_status (    -- player availability read from insider posts (overrides ESPN)
+    post_id TEXT, game_id TEXT, team TEXT, player TEXT, position TEXT, status TEXT, ts TEXT, account TEXT,
+    PRIMARY KEY (post_id, player)
+);
+CREATE INDEX IF NOT EXISTS ix_social_status ON social_status(game_id, ts);
 CREATE TABLE IF NOT EXISTS news_events (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT, ts TEXT, kind TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS ix_news ON news_events(game_id, ts);
 
@@ -198,6 +208,7 @@ CREATE INDEX IF NOT EXISTS ix_nflv_depth ON nflv_depth(team);
 """
 
 MIGRATIONS = [
+    ("social_posts", "statuses", "TEXT"),
     ("trade_orders", "strategy", "TEXT"),
     ("trade_orders", "order_type", "TEXT"),   # take / make
     ("trade_orders", "book_side", "TEXT"),

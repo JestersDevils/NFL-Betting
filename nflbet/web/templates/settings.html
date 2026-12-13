@@ -79,4 +79,22 @@
   </form>
   <p class="small muted">Each pull costs (3 markets × regions) credits. The free plan has 500 per month; one region every 360 min uses about 360.</p>
 </div>
+<div class="card" id="social">
+  <h2>Insider posts (Bluesky / X)</h2>
+  <p class="small">Posts from these accounts appear on the <a href="{{ url_for('main.news_page') }}">Insider news</a> page and on each game page, every {{ cfg.SOCIAL_INTERVAL_MINUTES }} minutes.
+    Injury and availability posts about a team playing soon pause maker quotes on that game, and a post that says a player is ruled out, doubtful, questionable or expected to play overrides his ESPN injury status in the model (so picks and trade edges move before the official report).
+    <b>Bluesky</b> is read free with no key. <b>X</b> is read only with your own X API credentials from developer.x.com: the API key and secret (the app gets a bearer token from them) or a bearer token. X charges for reads, so X is pulled at most every 15 minutes.
+    <b>Threads</b> can't be read: Meta's API only returns your own posts.</p>
+  <div class="small" style="margin-bottom:8px">X API: {% if cfg.X_API_KEY %}<span class="badge good">Saved</span> key …{{ cfg.X_API_KEY[-4:] }}{% if cfg.X_BEARER_TOKEN %}, token …{{ cfg.X_BEARER_TOKEN[-4:] }}{% endif %}{% elif cfg.X_BEARER_TOKEN %}<span class="badge good">Saved</span> token …{{ cfg.X_BEARER_TOKEN[-4:] }}{% else %}<span class="badge neutral">Not set</span> only Bluesky is read{% endif %}{% if x_error %} <span class="badge bad">{{ x_error }}</span>{% endif %}</div>
+  <form method="post" action="{{ url_for('main.set_social') }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label title="{{ setting_tip('settings', 'x_token') }}">X API bearer token {{ help_q('settings', 'x_token') }}<input name="x_token" type="password" autocomplete="off" placeholder="{{ 'Leave blank to keep current' if cfg.X_BEARER_TOKEN else 'Paste token (optional)' }}"></label>
+    <label title="{{ setting_tip('settings', 'x_token') }}">X API key (consumer key) <input name="x_key" type="password" autocomplete="off" placeholder="{{ 'Leave blank to keep current' if cfg.X_API_KEY else 'Optional' }}"></label>
+    <label title="{{ setting_tip('settings', 'x_token') }}">X API secret (consumer secret) <input name="x_secret" type="password" autocomplete="off" placeholder="{{ 'Leave blank to keep current' if cfg.X_API_SECRET else 'Optional' }}"></label>
+    {% if cfg.X_BEARER_TOKEN or cfg.X_API_KEY %}<label style="flex-direction:row; gap:6px"><input type="checkbox" name="x_clear" value="1"> Remove the saved X credentials</label>{% endif %}
+    <label title="{{ setting_tip('settings', 'social_accounts') }}">Accounts: one per line, <code>name | X handle | Bluesky handle</code> {{ help_q('settings', 'social_accounts') }}
+      <textarea name="accounts" rows="9" style="font-family:monospace; font-size:12px">{{ social_accounts }}</textarea></label>
+    <div><button type="submit">Save</button></div>
+  </form>
+</div>
 {% endblock %}

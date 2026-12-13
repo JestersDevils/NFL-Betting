@@ -60,6 +60,7 @@ Two ways to run it on a Mac:
 
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
 - **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, team stats from nflverse (EPA per play on offence and defence with league ranks, yards, turnovers and sacks per game, the starting QB's season and last three games, the leading rusher, receivers and pass rushers, depth-chart starters and the official injury report), injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
+- **Insider news**: posts from NFL insiders and news accounts on Bluesky (and X, with your own API key and secret or bearer token, and X API credits), newest first, tagged with the teams, players and games they mention. Posts with availability language (out, questionable, injury, will start, signed…) are marked as news. Filter by team, time window or news only. Each game page shows that game's posts too. Posts that say a player is ruled out, doubtful, questionable or expected to play also change the model: the latest insider report per player overrides his ESPN injury status (shown as "Model uses: …" under the post and as "Insiders vs ESPN" on the game page), so picks and trade edges move before the official report. A changed status re-runs the predictions at once; the trading engine picks it up within a minute.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
 - **Sources**: the status of each source, a manual refresh, and the expert articles found.
 - **Sports lead-lag**: measures whether the US sportsbooks or Kalshi move first on game-winner prices, for NFL, NBA,
@@ -95,6 +96,8 @@ Two ways to run it on a Mac:
 | Kalshi | `KXNFLGAME` game-winner contract prices (plus the full spread/total ladders and settled-market history in the trading version) |
 | Polymarket | Moneyline, spread-ladder and total-ladder quotes for each NFL game (Gamma API). **Market data and pricing only: nothing is ever traded there.** The moneyline mid is a model signal, used only when its bid/ask spread is 10¢ or tighter. The Kalshi screens show it next to each matching contract. |
 | CBS Sports | Expert SU/ATS picks table, plus weekly picks articles |
+| Bluesky | Insider posts, read every 5 minutes from the public API (no key). Default accounts: Ian Rapoport, Adam Schefter, 32BeatWriters, PFF, MySportsUpdate, NFLBet and an NFL news reposter bot; edit the list in Settings. In December 2026 only Rapoport, 32BeatWriters and the bot were posting there. |
+| X (Twitter) | The same accounts on X, read only with your own X API bearer token (Settings). X bills reads, so it is pulled at most every 15 minutes, 10 posts per account, newer posts only. Threads cannot be read: Meta's API returns only your own posts. |
 | NBC Sports, FOX Sports, ESPN, Yahoo, USA Today, SI | Weekly picks/prediction articles (best-effort parsing; edit `expert_sources.json`) |
 | nflverse | All results and closing lines since 1999. Used for the outcome distributions, Elo, rest days, starting QBs and backfill. |
 | nflverse via [nflreadpy](https://pypi.org/project/nflreadpy/) | Team stats per game since 1999 (plays, yards, passing / rushing EPA, turnovers), player stats per game since 2010 (passing EPA and CPOE, rushing, receiving, defence), official injury reports and rosters since 2010, and the current depth chart. Copied into the database every 6 hours (past seasons once). Used for the team-efficiency factor and the game page's team stats. Optional: without nflreadpy installed the Sources page says so and everything else works. (nfl-data-py, the older package, needs numpy < 2 and pandas < 2, which do not install on current Python.) |
@@ -294,6 +297,7 @@ same contract (`kalshi_ticks`, kept 4 days). The strategy measures on that histo
 The Maker strategy stops quoting, and cancels resting orders:
 - within N minutes of kickoff (default 100, covering the inactives announcement about 90 minutes before);
 - for N minutes after an injury status change that matters (any QB, or anyone newly out, doubtful or questionable);
+- for N minutes after an insider post with availability news about a team in that game, posted within the last 3 hours;
 - when the sportsbook probability for that contract jumped within that window.
 
 This follows Bartlett & O'Hara's finding that makers lose to informed order flow right after news.

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Insider news · NFL Lines Lab{% endblock %}
+{% block content %}
+<h1>Insider news</h1>
+<div class="sub">Posts from NFL insiders and news accounts on Bluesky{{ ' and X' if x_on else '' }}, newest first, tagged with the teams and players they mention.
+  <span class="badge warn">news</span> = availability language (out, questionable, injury, will start, signed…). A news post about a team playing in the next few hours pauses maker quotes on that game, like an official injury change.
+  Pulled every {{ interval }} min{% if last %} · last pull {{ last|et }}{% endif %} · <a href="{{ url_for('main.settings') }}#social">accounts and X key in Settings</a>.</div>
+
+<form method="get" class="inline" style="margin:10px 0; gap:12px">
+  <label class="small">Team <select name="team" onchange="this.form.submit()"><option value="">All</option>
+    {% for abbr in teams|sort %}<option value="{{ abbr }}" {{ 'selected' if abbr == team }}>{{ abbr }}</option>{% endfor %}</select></label>
+  <label class="small">Last <select name="hours" onchange="this.form.submit()">
+    {% for h in (12, 24, 48, 96, 168) %}<option value="{{ h }}" {{ 'selected' if h == hours }}>{{ h }} h</option>{% endfor %}</select></label>
+  <label class="small"><input type="checkbox" name="news" value="1" {{ 'checked' if news_only }} onchange="this.form.submit()"> News only</label>
+</form>
+<form method="post" action="{{ url_for('main.pull_social_now') }}" style="margin-bottom:10px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary">Pull now</button></form>
+
+<div class="card">
+  {% if posts %}
+  <table>
+    <tr><th>Posted (ET)</th><th>Account</th><th>Post</th><th>Teams</th><th>Game</th></tr>
+    {% for p in posts %}<tr>
+      <td class="small" style="white-space:nowrap">{{ p.ts|et }}</td>
+      <td class="small">{{ p.account }}<br><span class="muted">{{ 'Bluesky' if p.platform == 'bluesky' else 'X' }}{{ ' · repost' if p.repost }}</span></td>
+      <td class="wrap">{% if p.is_news %}<span class="badge warn">news</span> {% endif %}{{ p.text }}
+        {% if p.players %}<div class="small muted">Players: {{ p.players }}</div>{% endif %}
+        {% if p.statuses %}<div class="small"><b>Model uses:</b> {{ p.statuses }}</div>{% endif %}
+        <div class="small"><a href="{{ p.url }}" target="_blank" rel="noopener">open post</a></div></td>
+      <td class="small">{{ p.teams or '–' }}</td>
+      <td class="small">{% for gid in (p.game_ids or '').split(',') if gid %}{% set gm = games.get(gid) %}<a href="{{ url_for('main.game', gid=gid) }}">{{ gm.away ~ ' @ ' ~ gm.home if gm else gid }}</a><br>{% endfor %}</td>
+    </tr>{% endfor %}
+  </table>
+  {% else %}<div class="muted">No posts in this window yet. They are pulled every {{ interval }} minutes; use Pull now to fetch immediately.</div>{% endif %}
+</div>
+{% endblock %}

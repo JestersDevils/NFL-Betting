@@ -18,6 +18,8 @@ def start_scheduler():
     # one job; the Odds API and expert scraping run inside it only when their own intervals are due
     sched.add_job(refresh.refresh_all, "interval", minutes=Config.REFRESH_INTERVAL_MINUTES,
                   id="refresh", max_instances=1, coalesce=True)
+    sched.add_job(refresh.pull_social, "interval", minutes=Config.SOCIAL_INTERVAL_MINUTES,
+                  id="social", max_instances=1, coalesce=True)
     sched.start()
     return sched
 

@@ -9,8 +9,8 @@ SESSION.headers.update({
 })
 
 
-def get_json(url, params=None, timeout=20):
-    r = SESSION.get(url, params=params, timeout=timeout)
+def get_json(url, params=None, timeout=20, headers=None):
+    r = SESSION.get(url, params=params, timeout=timeout, headers=headers)
     r.raise_for_status()
     return r.json(), r
 

@@ -160,7 +160,24 @@ def game(gid):
         "game.html", g=card, pred=pred, factors=factors, detail=detail, books=books, best_ev=best_ev,
         injuries=db.query("SELECT * FROM injuries WHERE game_id=? ORDER BY team, status, position", (gid,)),
         experts=db.query("SELECT * FROM expert_picks WHERE game_id=? ORDER BY source, expert", (gid,)),
-        teams=TEAMS, stats=_matchup_stats(g))
+        teams=TEAMS, stats=_matchup_stats(g), posts=_game_posts(gid), insider_changes=_insider_changes(g))
+
+
+def _insider_changes(g):
+    from ..sources import social
+    try:
+        return social.insider_changes(g["id"], db.query("SELECT * FROM injuries WHERE game_id=?", (g["id"],)),
+                                      g.get("kickoff"))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _game_posts(gid):
+    from ..sources import social
+    try:
+        return social.recent(hours=96, game_id=gid, limit=30)
+    except Exception:  # noqa: BLE001 - the feed never breaks the game page
+        return []
 
 
 def _matchup_stats(g):
@@ -286,7 +303,7 @@ def settings():
     return render_template("settings.html", odds_tail=Config.ODDS_API_KEY[-4:] if Config.ODDS_API_KEY else None,
                            usage=db.get_meta("odds_api_usage") or {}, kalshi=[_kalshi_status(e) for e in ENVS],
                            trading=trading, tmode=mode, allow_live=Config.KALSHI_ALLOW_LIVE, cfg=Config,
-                           key_dir=str(KEY_DIR))
+                           key_dir=str(KEY_DIR), social_accounts=_social_text(), x_error=db.get_meta("x_error"))
 
 
 # ------------------------------------------------------------------ tuning (model + strategies)
@@ -405,6 +422,59 @@ def save_strategy(sid):
         flash(f"Not saved: {e}")
     _after_tuning_change(False)
     return redirect(url_for("main.tuning_page") + f"#s-{sid}")
+
+
+@bp.route("/news")
+def news_page():
+    from ..sources import social
+    hours = request.args.get("hours", 48, type=int)
+    hours = hours if hours in (12, 24, 48, 96, 168) else 48
+    team = (request.args.get("team") or "").upper()
+    team = team if team in TEAMS else ""
+    news_only = request.args.get("news") == "1"
+    posts = social.recent(hours=hours, team=team or None, news_only=news_only, limit=300)
+    gids = {g for p in posts for g in (p["game_ids"] or "").split(",") if g}
+    games = {g["id"]: g for g in db.query(f"SELECT id, home, away FROM games WHERE id IN ({','.join('?' * len(gids))})",
+                                          tuple(gids))} if gids else {}
+    return render_template("news.html", posts=posts, games=games, teams=list(TEAMS), team=team, hours=hours,
+                           news_only=news_only, x_on=social.x_enabled(),
+                           interval=Config.SOCIAL_INTERVAL_MINUTES, last=db.get_meta("last_social_pull"))
+
+
+@bp.post("/news/pull")
+def pull_social_now():
+    from ..sources import social
+    try:
+        flash("Insider posts: " + social.pull())
+    except Exception as e:  # noqa: BLE001
+        flash(f"Insider posts failed: {type(e).__name__}: {e}")
+    return redirect(request.referrer or url_for("main.news_page"))
+
+
+@bp.post("/settings/social")
+def set_social():
+    from ..sources import social
+    tok = request.form.get("x_token", "").strip()
+    key, secret = request.form.get("x_key", "").strip(), request.form.get("x_secret", "").strip()
+    if request.form.get("x_clear"):
+        for name in ("X_BEARER_TOKEN", "X_API_KEY", "X_API_SECRET"):
+            Config.set_env(name, "")
+        flash("X API credentials removed.")
+    elif key and secret:
+        Config.set_env("X_API_KEY", key)
+        Config.set_env("X_API_SECRET", secret)
+        try:
+            social.x_token(force=True)
+            flash("X API key and secret saved to .env and exchanged for a bearer token.")
+        except Exception as e:  # noqa: BLE001
+            flash(f"X API key and secret saved, but X refused them: {e}")
+    elif tok:
+        Config.set_env("X_BEARER_TOKEN", tok)
+        flash("X API token saved to .env.")
+    if "accounts" in request.form:
+        n = len(social.save_accounts(request.form["accounts"]))
+        flash(f"{n} insider accounts saved.")
+    return redirect(url_for("main.settings") + "#social")
 
 
 @bp.post("/settings/odds-key")
@@ -662,3 +732,8 @@ def sports_analyse():
             _sports_job.update(running=False, at=datetime.now().strftime("%a %H:%M"))
     threading.Thread(target=work, daemon=True, name="sports-analyse").start()
     return redirect(url_for("main.sports_page"))
+
+
+def _social_text():
+    from ..sources import social
+    return social.accounts_text()

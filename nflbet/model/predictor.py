@@ -41,6 +41,10 @@ def snap(x):
     return None if x is None else round(x * 2) / 2
 
 
+def _via(inj):
+    return f" per {inj['via']}" if inj.get("via") else ""
+
+
 def injury_points(injuries, team, starter_qb, T=None):
     """Points of strength lost. Only the team's current starting QB counts at QB (backup QBs don't)."""
     T = T or tuning.get()
@@ -63,11 +67,11 @@ def injury_points(injuries, team, starter_qb, T=None):
             if not is_starter or qb_pts:
                 continue
             qb_pts = v
-            notes.append(f"{inj['player']} (starting QB, {inj['status']}) -{v:.1f}")
+            notes.append(f"{inj['player']} (starting QB, {inj['status']}{_via(inj)}) -{v:.1f}")
         else:
             other_pts += v
             if v >= 0.4:
-                notes.append(f"{inj['player']} ({pos}, {inj['status']}) -{v:.1f}")
+                notes.append(f"{inj['player']} ({pos}, {inj['status']}{_via(inj)}) -{v:.1f}")
     return qb_pts + min(other_pts, T["inj_cap"]), notes
 
 

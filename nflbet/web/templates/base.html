@@ -12,6 +12,7 @@
   <a class="brand" href="{{ url_for('main.index') }}">🏈 NFL Lines Lab</a>
   <nav>
     <a href="{{ url_for('main.index') }}" class="{{ 'active' if request.endpoint in ('main.index','main.game') }}">This week</a>
+    <a href="{{ url_for('main.news_page') }}" class="{{ 'active' if request.endpoint == 'main.news_page' }}">Insider news</a>
     <a href="{{ url_for('main.history') }}" class="{{ 'active' if request.endpoint == 'main.history' }}">Results history</a>
     <a href="{{ url_for('main.sources') }}" class="{{ 'active' if request.endpoint == 'main.sources' }}">Sources</a>
     <a href="{{ url_for('main.sports_page') }}" class="{{ 'active' if request.endpoint == 'main.sports_page' }}">Sports lead-lag</a>

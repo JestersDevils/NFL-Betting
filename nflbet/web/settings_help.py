@@ -386,6 +386,17 @@ SETTINGS = {
     "private_key": ("The private key file (.pem) Kalshi gave you with the key ID.",
                     "Used to sign each request. Upload the file or paste its contents. It is stored in the app's "
                     "local data folder and never sent anywhere except as signatures to Kalshi."),
+    "x_token": ("Optional X (Twitter) API v2 credentials, to read the X accounts in the list.",
+                "Create an app at developer.x.com and paste either its API key and secret (consumer key and "
+                "secret; the app exchanges them for a bearer token and renews it if X revokes it) or its bearer "
+                "token. The developer account needs API credits (console.x.com): without them X answers "
+                "'credits depleted' and the Settings page says so. X has no free read access: reads are "
+                "billed by X, so the app asks for at most 10 posts per account per pull and only posts newer than "
+                "the last one seen. Without a token only Bluesky is read. Saved to the local .env file only."),
+    "social_accounts": ("Accounts to follow: name | X handle | Bluesky handle.",
+                        "Leave a handle blank to skip that platform. Bluesky handles look like name.bsky.social or a "
+                        "domain (32beatwriters.com). On 2026-12-13 Rapoport and 32BeatWriters posted on Bluesky; "
+                        "Schefter, PFF, MySportsUpdate and NFLBet had accounts there but post on X only."),
     "odds_key": ("Your The Odds API key, for sportsbook lines.", "Free tier: 500 credits a month."),
     "regions": ("Which bookmaker regions to pull: us, us2, uk, eu, au.",
                 "Each region costs one credit per market per pull. Add 'eu' to get Pinnacle, the sharpest book."),
@@ -454,7 +465,7 @@ def sections():
         out.append({"id": f"model-{gid}", "title": f"Model: {title}", "where": "Tuning page → Model tuning",
                     "intro": intro, "items": items})
     set_labels = {"mode": "Trading mode", "key_id": "Kalshi API key ID", "private_key": "Kalshi private key",
-                  "odds_key": "The Odds API key", "regions": "Odds API regions", "interval": "Pull odds every (minutes)"}
+                  "odds_key": "The Odds API key", "x_token": "X API key / secret / bearer token", "social_accounts": "Insider accounts", "regions": "Odds API regions", "interval": "Pull odds every (minutes)"}
     out.append({"id": "settings", "title": "Settings page", "where": "Settings", "intro": "",
                 "items": [{"anchor": anchor("settings", k), "label": set_labels[k], "default": None,
                            "tip": v[0], "detail": v[1]} for k, v in SETTINGS.items()]})

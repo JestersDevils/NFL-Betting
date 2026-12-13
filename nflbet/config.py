@@ -48,6 +48,10 @@ class Config:
     KALSHI_ALLOW_LIVE = os.getenv("KALSHI_ALLOW_LIVE", "0") == "1"
     KALSHI_TAKER_FEE_RATE = float(os.getenv("KALSHI_TAKER_FEE_RATE", "0.07"))
     TRADING_INTERVAL_SECONDS = _int("TRADING_INTERVAL_SECONDS", 60)
+    X_BEARER_TOKEN = os.getenv("X_BEARER_TOKEN", "").strip()       # X API v2 (optional; X bills reads)
+    X_API_KEY = os.getenv("X_API_KEY", "").strip()                 # X consumer key + secret -> bearer token
+    X_API_SECRET = os.getenv("X_API_SECRET", "").strip()
+    SOCIAL_INTERVAL_MINUTES = _int("SOCIAL_INTERVAL_MINUTES", 5)   # Bluesky / X insider feed
 
     DB_PATH = DATA_DIR / "nfl.db"
     EXPERT_SOURCES_PATH = BASE_DIR / "expert_sources.json"

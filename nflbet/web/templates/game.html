@@ -133,6 +133,13 @@
 </div>
 {% endif %}
 
+{% if posts %}<div class="card">
+  <h2>Insider posts <span class="small muted">(last 4 days · <a href="{{ url_for('main.news_page') }}">all</a>)</span></h2>
+  {% if insider_changes %}<div class="small" style="margin-bottom:6px"><b>Insiders vs ESPN injury report (the model uses the insider status):</b><ul style="margin:4px 0">{% for n in insider_changes %}<li>{{ n }}</li>{% endfor %}</ul></div>{% endif %}
+  <table>{% for p in posts %}<tr><td class="small" style="white-space:nowrap">{{ p.ts|et }}<br><span class="muted">{{ p.account }}</span></td>
+    <td class="wrap">{% if p.is_news %}<span class="badge warn">news</span> {% endif %}{{ p.text }} <a class="small" href="{{ p.url }}" target="_blank" rel="noopener">open</a>{% if p.statuses %}<div class="small"><b>Model uses:</b> {{ p.statuses }}</div>{% endif %}</td></tr>{% endfor %}</table>
+</div>{% endif %}
+
 <div class="grid cols-2">
   <div class="card">
     <h2>Injury report</h2>
