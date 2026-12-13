@@ -150,11 +150,7 @@ function render(st) {
       <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="num ${cls(o.clv)}">${o.clv != null ? (o.clv * 100).toFixed(1) + "¢" : ""}</td><td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
       : `<tr><td colspan="13" class="muted">No orders yet in this mode.</td></tr>`);
 
-  // settled (paper)
-  $("settled-card").style.display = st.settled.length ? "" : "none";
-  $("settled-table").innerHTML = `<tr><th>Settled</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Cost + fees</th><th class="num">Payout</th><th class="num">P&L</th></tr>` +
-    st.settled.map(x => { const pl = x.payout - x.cost - x.fees; return `<tr><td class="small">${fmtTime(x.settled_at)}</td><td>${esc(x.description)}</td><td>${x.side}</td>
-      <td class="num">${x.count}</td><td class="num">${money(x.cost + x.fees)}</td><td class="num">${money(x.payout)}</td><td class="num ${cls(pl)}">${smoney(pl)}</td></tr>`; }).join("");
+  renderClosed(st.closed || []);
 
   // forms (fill once so polling never overwrites what you're typing)
   if (!formFilled) {
@@ -167,6 +163,67 @@ function render(st) {
   }
   renderEquity(st.equity);
 }
+
+// ---- closed trades: one row per closed position, P&L for the whole trade, fees included ------------------
+const HOW = { "take-profit": "take profit", "stop-loss": "stop loss", "close-all": "close all", close: "closed by hand",
+              sold: "sold", "settled won": "settled · won", "settled lost": "settled · lost" };
+function howText(h) { return (h || "").split(" + ").map(x => HOW[x] || x).join(" → "); }
+function renderClosed(rows) {
+  const n = rows.length, wins = rows.filter(r => r.pnl > 0).length;
+  const tot = rows.reduce((a, r) => a + (r.pnl || 0), 0);
+  const paid = rows.reduce((a, r) => a + (r.cost || 0) + (r.fees || 0), 0);
+  const fees = rows.reduce((a, r) => a + (r.fees || 0), 0);
+  const roi = paid > 0 ? tot / paid * 100 : null;
+  const sp = v => v == null ? "–" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`;
+  $("t-closed").innerHTML = n ? `<span class="${cls(tot)}">${smoney(tot)}</span>` + (roi != null ? ` <span class="small ${cls(tot)}">(${sp(roi)})</span>` : "") : "–";
+  $("t-closed-note").textContent = n ? `${n} trade${n > 1 ? "s" : ""} · ${wins} won · ${money(paid)} paid incl. fees` : "no closed trades yet";
+  $("closed-sub").textContent = n ? `${n} trades · ${wins} won, ${n - wins} lost · P&L per trade, fees included` : "P&L per trade, fees included";
+  let h = `<tr><th>Closed</th><th>Contract</th><th>Strategy</th><th>Side</th><th class="num">Qty</th>
+    <th class="num" title="Average price paid per contract when the position was opened">Entry</th>
+    <th class="num" title="What was paid to open the position (all contracts)">Cost</th>
+    <th class="num" title="What came back: sale proceeds or the settlement payout">Proceeds</th>
+    <th class="num" title="Every fee paid in the market, opening and closing">Fees</th>
+    <th class="num" title="Proceeds − cost − fees, for the whole trade">P&L</th>
+    <th class="num" title="P&L ÷ (cost + fees)">Return</th><th>How it closed</th></tr>`;
+  h += n ? rows.map(r => `<tr><td class="small">${r.closed ? fmtTime(r.closed) : "–"}${r.opened ? `<br><span class="muted">opened ${fmtTime(r.opened)}</span>` : ""}</td>
+      <td>${r.game_id ? `<a class="game-link" data-game="${esc(r.game_id)}">${esc(r.description)}</a>` : esc(r.description)}<br><span class="muted small">${esc(r.ticker)}</span></td>
+      <td class="small">${esc(SNAME[r.strategy] || r.strategy || "–")}</td><td>${r.side || "–"}</td>
+      <td class="num">${r.count != null ? Number(r.count).toFixed(0) : "–"}</td><td class="num">${r.entry != null ? cents(r.entry) : "–"}</td>
+      <td class="num">${r.cost != null ? money(r.cost) : "–"}</td><td class="num">${r.proceeds != null ? money(r.proceeds) : "–"}</td>
+      <td class="num">${money(r.fees || 0)}</td><td class="num ${cls(r.pnl)}"><b>${smoney(r.pnl)}</b></td>
+      <td class="num ${cls(r.pnl)}">${sp(r.pct != null ? r.pct * 100 : null)}</td><td class="small">${esc(howText(r.how))}</td></tr>`).join("") +
+    `<tr class="totals"><td colspan="6"><b>All closed trades</b> <span class="small muted">${n} · ${wins} won</span></td>
+      <td class="num"><b>${money(rows.reduce((a, r) => a + (r.cost || 0), 0))}</b></td><td class="num"><b>${money(rows.reduce((a, r) => a + (r.proceeds || 0), 0))}</b></td>
+      <td class="num"><b>${money(fees)}</b></td><td class="num ${cls(tot)}"><b>${smoney(tot)}</b></td><td class="num ${cls(tot)}"><b>${sp(roi)}</b></td><td></td></tr>`
+    : `<tr><td colspan="12" class="muted">No closed trades in this mode yet.</td></tr>`;
+  $("closed-table").innerHTML = h;
+}
+
+// ---- minimisable boxes: click a box's title; the choice is remembered in this browser ----------------
+const FOLD_KEY = "trading-folds";
+function folds() { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || {}; } catch (e) { return {}; } }
+function setFold(el, on, save = true) {
+  el.classList.toggle("folded", on);
+  const b = el.querySelector(":scope > h2:first-child > .fold-btn");
+  if (b) b.textContent = on ? "▸" : "▾";
+  if (save) { const f = folds(); f[el.dataset.fold] = on; localStorage.setItem(FOLD_KEY, JSON.stringify(f)); }
+  if (!on && el.dataset.fold === "equity" && chart) chart.resize();
+}
+function initFolds() {
+  const f = folds();
+  document.querySelectorAll("[data-fold]").forEach(el => {
+    const h = el.querySelector(":scope > h2:first-child");
+    if (!h) return;
+    h.insertAdjacentHTML("afterbegin", '<span class="fold-btn">▾</span>');
+    h.title = "Click to minimise or show this box";
+    h.addEventListener("click", ev => {
+      if (ev.target.closest("a, button, input, select, label")) return;
+      setFold(el, !el.classList.contains("folded"));
+    });
+    setFold(el, !!f[el.dataset.fold], false);
+  });
+}
+initFolds();
 
 function renderEquity(points) {
   const data = points.map(p => ({ x: Date.parse(p.ts), y: p.equity }));
@@ -220,6 +277,9 @@ document.addEventListener("click", async ev => {
     if (!r.ok) alert("Kill switch error: " + r.error); else if (r.cancelled) alert(`Cancelled ${r.cancelled} resting orders.`);
   } else if (t.id === "resume-btn") {
     await post("/trading/resume");
+  } else if (t.id === "fold-all" || t.id === "unfold-all") {
+    document.querySelectorAll("[data-fold]").forEach(el => setFold(el, t.id === "fold-all"));
+    return;
   } else if (t.id === "scan-btn") {
     await post("/trading/scan");
     setTimeout(refresh, 4000);

@@ -356,6 +356,7 @@ class Engine:
 
     def _invalidate_portfolio(self):
         self._live_port = None
+        self._closed_cache = None
 
     def _value_price(self, ticker, side, book=None):
         """Price Kalshi values a position at: the last traded price (falls back to the mid, then the bid)."""
@@ -1334,6 +1335,133 @@ class Engine:
                 "stats": st, "orders": orders, "closed": closed, "open": open_pos}
 
     # ---------------------------------------------------------------- UI state
+    # ---------------------------------------------------------------- closed trades
+    OPEN_SOURCES = ("auto", "manual")
+
+    def closed_trades(self, s=None):
+        """Every closed position with its P&L (whole position, fees included), newest first.
+        paper: settled / exited paper_positions (payout - cost - fees).
+        demo / live, from Kalshi:
+          * a market that settled: revenue + matched YES/NO pairs x $1 - YES cost - NO cost - fees
+            (a position closed by buying the other side settles as pairs; Kalshi leaves pairs out of revenue)
+          * sold back to zero, not settled yet: realised P&L - fees paid in the market
+        The order log adds the side opened, entry price, strategy and how the trade was closed."""
+        s = s or self.settings()
+        if s["mode"] == "paper":
+            out = []
+            for r in db.query("SELECT * FROM paper_positions WHERE settled!=0 ORDER BY settled_at DESC LIMIT 500"):
+                paid = (r["cost"] or 0) + (r["fees"] or 0)
+                pnl = (r["payout"] or 0) - paid
+                out.append({"ticker": r["ticker"], "description": r["description"], "game_id": r["game_id"],
+                            "side": r["side"], "count": r["count"], "entry": r["cost"] / r["count"] if r["count"] else None,
+                            "cost": r["cost"], "fees": r["fees"], "proceeds": r["payout"], "pnl": pnl,
+                            "pct": pnl / paid if paid else None, "opened": r["opened_at"], "closed": r["settled_at"],
+                            "how": self._close_how(s["mode"], r["ticker"])
+                            or f"settled {'won' if (r['payout'] or 0) > 0 else 'lost'}", "strategy": None})
+            return self._with_orders(s["mode"], out)
+        now = time.monotonic()
+        cached = getattr(self, "_closed_cache", None)
+        if cached and cached[0] == s["mode"] and now - cached[1] < 60:      # two Kalshi calls; refreshed each minute
+            return cached[2]
+        cl = self.client()
+        out, seen = [], set()
+        for st in self._settlements(cl):
+            t = st["ticker"]
+            seen.add(t)
+            y, n = float(st.get("yes_count_fp") or 0), float(st.get("no_count_fp") or 0)
+            yc, nc = float(st.get("yes_total_cost_dollars") or 0), float(st.get("no_total_cost_dollars") or 0)
+            fees = float(st.get("fee_cost") or 0)
+            pairs = min(y, n)
+            proceeds = float(st.get("revenue_dollars") or 0) + pairs
+            pnl = proceeds - yc - nc - fees
+            held = "YES" if y > n else "NO" if n > y else None
+            res = (st.get("market_result") or "").upper()
+            how = (f"settled {'won' if held == res else 'lost'}" if held else "closed")
+            out.append({"ticker": t, "side": held, "count": max(y, n), "cost": None, "fees": fees,
+                        "proceeds": proceeds, "pnl": pnl, "pct": None, "_yc": yc, "_nc": nc,
+                        "closed": st.get("settled_time"), "how": how, "result": res})
+        for p in self._all_positions(cl):
+            t = p["ticker"]
+            if t in seen or float(p.get("position_fp") or 0) != 0 or not float(p.get("total_traded_dollars") or 0):
+                continue
+            fees = float(p.get("fees_paid_dollars") or 0)
+            pnl = float(p.get("realized_pnl_dollars") or 0) - fees
+            out.append({"ticker": t, "side": None, "count": None, "cost": None, "fees": fees, "proceeds": None,
+                        "pnl": pnl, "pct": None, "closed": p.get("last_updated_ts"), "how": "sold"})
+        out = self._with_orders(s["mode"], out)
+        out.sort(key=lambda r: r.get("closed") or "", reverse=True)
+        self._closed_cache = (s["mode"], now, out)
+        return out
+
+    @staticmethod
+    def _settlements(cl):
+        out, cursor = [], None
+        for _ in range(10):
+            p = {"limit": 200, **({"cursor": cursor} if cursor else {})}
+            d = cl._req("GET", "/portfolio/settlements", p)
+            out += d.get("settlements", [])
+            cursor = d.get("cursor")
+            if not cursor:
+                break
+        return out
+
+    @staticmethod
+    def _all_positions(cl):
+        """Every market position, closed ones included (positions() keeps only open ones)."""
+        out, cursor = [], None
+        for _ in range(10):
+            p = {"limit": 1000, **({"cursor": cursor} if cursor else {})}
+            d = cl._req("GET", "/portfolio/positions", p)
+            out += d.get("market_positions", [])
+            cursor = d.get("cursor")
+            if not cursor:
+                break
+        return out
+
+    def _close_how(self, mode, ticker):
+        r = db.query_one("SELECT source FROM trade_orders WHERE mode=? AND ticker=? AND COALESCE(fill_count, 0)>0 "
+                         "AND source NOT IN ('auto', 'manual') ORDER BY id DESC LIMIT 1", (mode, ticker))
+        return r["source"] if r else None
+
+    def _with_orders(self, mode, rows):
+        """Fill side / count / entry price / cost / strategy / game / how-closed from the order log."""
+        for r in rows:
+            fills = db.query("SELECT * FROM trade_orders WHERE mode=? AND ticker=? AND COALESCE(fill_count, 0)>0 "
+                             "ORDER BY id", (mode, r["ticker"]))
+            opens = [o for o in fills if o["source"] in self.OPEN_SOURCES]
+            closes = [o for o in fills if o["source"] not in self.OPEN_SOURCES]
+            if opens:
+                n = sum(o["fill_count"] for o in opens)
+                avg = sum(o["fill_count"] * (o["avg_price"] or o["price"]) for o in opens) / n
+                r.setdefault("side", None)
+                r["side"] = r["side"] or opens[0]["side"]
+                r["count"] = r["count"] or n
+                r["entry"] = r.get("entry") or avg
+                r["opened"] = r.get("opened") or opens[0]["ts"]
+                r["strategy"] = r.get("strategy") or opens[0].get("strategy")
+                r["game_id"] = r.get("game_id") or opens[0]["game_id"]
+                r["description"] = r.get("description") or opens[0]["description"]
+                if r.get("cost") is None:
+                    r["cost"] = avg * n
+            if "_yc" in r:   # settlement: cost = the side opened; buying the other side to close counts against proceeds
+                yc, nc = r.pop("_yc"), r.pop("_nc")
+                side = r.get("side") or ("YES" if yc >= nc else "NO")
+                r["side"] = side
+                r["cost"], other = (yc, nc) if side == "YES" else (nc, yc)
+                r["proceeds"] -= other
+            if closes:
+                src = closes[-1]["source"]
+                r["how"] = src if r.get("how") in ("sold", "closed", "settled", None) else f"{src} + {r['how']}"
+            r.setdefault("description", None)
+            r["description"] = r["description"] or r["ticker"]
+            if r.get("proceeds") is None and r.get("cost") is not None:
+                r["proceeds"] = r["pnl"] + r["cost"] + (r.get("fees") or 0)
+            if r.get("pct") is None and r.get("cost"):
+                r["pct"] = r["pnl"] / (r["cost"] + (r.get("fees") or 0))
+            for k in ("entry", "opened", "strategy", "game_id"):
+                r.setdefault(k, None)
+        return rows
+
     def state(self):
         s = self.settings()
         err = self.last_error
@@ -1356,6 +1484,11 @@ class Engine:
             p["exit"] = {"tp": rule["tp"], "sl": rule["sl"], **self.exit_status(s, p, rule),
                          "pending": {leg: self.exit_hits.get((p["ticker"], p["side"], leg), 0) for leg in ("tp", "sl")}}
             p["signals_now"] = self.signals_now(p)
+        try:
+            closed = self.closed_trades(s)
+        except Exception as e:  # noqa: BLE001
+            closed = []
+            err = err or f"closed trades: {e}"
         ours = {r["order_id"]: r for r in pending["_resting"]}
         resting = [{"order_id": r["order_id"], "ticker": r["ticker"], "description": r["description"],
                     "side": r["side"], "price": r["price"], "count": r["count"] - (r.get("fill_count") or 0),
@@ -1387,8 +1520,7 @@ class Engine:
             "orders": db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT 50", (s["mode"],)),
             "equity": db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 2000",
                                (s["mode"],))[::-1],
-            "settled": db.query("SELECT * FROM paper_positions WHERE settled!=0 ORDER BY settled_at DESC LIMIT 30")
-            if s["mode"] == "paper" else [],
+            "closed": closed,
             "last_cycle": self.last_cycle, "error": err, "last_refresh": db.get_meta("last_refresh"),
         }
 

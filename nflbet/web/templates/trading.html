@@ -22,6 +22,12 @@
   .blocked { color: var(--text-secondary); font-size:12px; }
   fieldset { border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
   .form-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px 14px; }
+  [data-fold] > h2:first-child { cursor:pointer; user-select:none; }
+  .fold-btn { display:inline-block; width:1.1em; color:var(--text-secondary); font-size:13px; }
+  [data-fold].folded > :not(h2:first-child) { display:none !important; }
+  [data-fold].folded > h2:first-child { margin-bottom:0; }
+  section[data-fold] { margin-bottom:16px; }
+  section[data-fold].folded { padding:10px 16px; border:1px solid var(--border); border-radius:10px; background:var(--surface-1); }
   .form-grid label { display:flex; flex-direction:column; font-size:12px; color:var(--text-secondary); gap:3px; }
 </style>
 
@@ -34,11 +40,14 @@
   <button class="secondary small" id="resume-btn" style="display:none">Reset kill switch</button>
   <button class="secondary small" id="close-all-btn" title="Turn auto-trading off and exit every open position">Close all positions</button>
   <button class="secondary small" id="scan-btn">Scan now</button>
+  <button class="secondary small" id="fold-all" title="Minimise every box (click a box's title to open it)">Minimise all</button>
+  <button class="secondary small" id="unfold-all">Show all</button>
   <span class="small muted" style="margin-left:auto"><span class="pulse" id="pulse"></span> <span id="cycle-text">waiting for first scan…</span></span>
 </div>
 <div id="err" class="flash" style="display:none"></div>
 <div id="halt" class="flash" style="display:none"></div>
 
+<section data-fold="summary"><h2>Summary</h2>
 <div class="tiles">
   <div class="tile"><div class="label">Equity</div><div class="value" id="t-equity">–</div><div class="note" id="t-equity-note"></div></div>
   <div class="tile"><div class="label">Cash available</div><div class="value" id="t-cash">–</div></div>
@@ -46,36 +55,38 @@
   <div class="tile"><div class="label">Today's P&L</div><div class="value" id="t-day">–</div><div class="note" id="t-day-note"></div></div>
   <div class="tile" title="Total P&L of all open positions: value at the last price − cost, plus anything realised in those markets, minus every fee paid. % is of everything paid for them, fees included"><div class="label">Open positions P&L</div><div class="value" id="t-open">–</div><div class="note" id="t-open-note"></div></div>
   <div class="tile"><div class="label">Open positions</div><div class="value" id="t-npos">–</div><div class="note" id="t-real"></div></div>
+  <div class="tile" title="P&L of every closed position (sold or settled), fees included. % is of what was paid to open them, fees included"><div class="label">Closed trades P&L</div><div class="value" id="t-closed">–</div><div class="note" id="t-closed-note"></div></div>
 </div>
+</section>
 
-<div class="card">
+<div class="card" data-fold="positions">
   <h2>Open positions <span class="muted small">with the expectation when each was placed</span></h2>
   <div class="scroll"><table id="pos-table"><tr><th>Contract</th></tr></table></div>
   <div id="resting-box" style="display:none"><h2 style="margin-top:14px">Resting orders</h2>
     <table id="rest-table"></table></div>
 </div>
 
-<div class="card"><h2>Equity</h2><div class="chart-box"><canvas id="ch-equity"></canvas></div></div>
+<div class="card" data-fold="closed">
+  <h2>Closed trades <span class="muted small" id="closed-sub">P&L per trade, fees included</span></h2>
+  <div class="scroll"><table id="closed-table"><tr><td class="muted">Loading…</td></tr></table></div>
+</div>
+
+<div class="card" data-fold="equity"><h2>Equity</h2><div class="chart-box"><canvas id="ch-equity"></canvas></div></div>
 
 {% include "_game_card.html" %}
 
-<div class="card" id="strat-card">
+<div class="card" id="strat-card" data-fold="strategies">
   <h2>Strategies <span class="muted small">pick and tune them on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page; prices, results and orders for each one are on <a href="{{ url_for('trading.strategies_page') }}">Strategy results</a></span></h2>
   <div class="scroll"><table id="strat-table"></table></div>
 </div>
 
-<div class="card">
+<div class="card" data-fold="orders">
   <h2>Order log</h2>
   <div class="scroll"><table id="log-table"></table></div>
 </div>
 
-<div class="card" id="settled-card" style="display:none">
-  <h2>Settled paper positions</h2>
-  <div class="scroll"><table id="settled-table"></table></div>
-</div>
-
 <div class="grid cols-2">
-  <div class="card">
+  <div class="card" data-fold="limits">
     <h2>Limits (enforced on every order) <a class="small" href="{{ url_for('main.help_page') }}#limits" target="_blank" rel="noopener">explain all settings</a></h2>
     <form method="post" action="{{ url_for('trading.settings') }}" id="limits-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -118,7 +129,7 @@
       <p class="small muted">Min EV, min edge and the price band are set per strategy on the <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page.</p>
     </form>
   </div>
-  <div class="card">
+  <div class="card" data-fold="mode">
     <h2>Trading mode</h2>
     <p>Current mode: <b id="mode-summary">–</b></p>
     <p class="small muted">Switch between Paper, Demo and Live, and enter your Kalshi API credentials, in
