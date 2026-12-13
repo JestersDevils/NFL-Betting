@@ -10,7 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .. import db
-from ..model import predictor
+from ..model import efficiency, predictor
 from . import context, grading
 from .refresh import save_prediction
 
@@ -72,6 +72,8 @@ def backfill(season=None):
             "elo": ctx["pre_game"].get(g["game_id"]), "rest": (g["home_rest"], g["away_rest"]),
             "starter_qbs": {}, "injuries": [], "experts": [], "offers": offers,
             "indoor": row["indoor"] == 1,
+            "efficiency": efficiency.for_game(ctx.get("efficiency"), g["game_id"], g["home"], g["away"], g["season"],
+                                              g["location"] == "Neutral"),
         }
         res = predictor.predict(pctx, ctx["spread_model"], ctx["total_model"])
         if not res:

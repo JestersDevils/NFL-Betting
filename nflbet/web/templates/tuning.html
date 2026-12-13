@@ -39,6 +39,7 @@
         {% else %}no orders yet in this mode{% endif %}</span>
     </div>
     <p class="small" style="margin:8px 0">{{ st.summary }}<br><span class="muted">Source: {{ st.cite }} · <a href="{{ url_for('main.help_page') }}#strategy-{{ st.id }}" target="_blank" rel="noopener">explain these settings</a></span></p>
+    {% if st.status %}<p class="small" style="margin:8px 0"><b>{{ st.status }}</b></p>{% endif %}
     <details {{ 'open' if st.enabled }}><summary>Parameters</summary>
     <div class="tune-grid">
       {% for it in st["items"] %}

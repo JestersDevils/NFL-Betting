@@ -4,9 +4,10 @@ import pickle
 import threading
 
 from ..config import Config, DATA_DIR
-from ..model import elo, tuning
+from .. import db
+from ..model import efficiency, elo, tuning
 from ..model.distribution import LineConditionalModel
-from ..sources import nflverse
+from ..sources import nflread, nflverse
 
 _lock = threading.Lock()
 _cache = {"key": None, "ctx": None}
@@ -17,7 +18,8 @@ def get(force_download=False):
     with _lock:
         games = nflverse.load_games(force=force_download)
         T = tuning.get()
-        key = (Config.NFLVERSE_CACHE.stat().st_mtime, tuning.fingerprint("dist"), tuning.fingerprint("elo"))
+        key = (Config.NFLVERSE_CACHE.stat().st_mtime, tuning.fingerprint("dist"), tuning.fingerprint("elo"),
+               tuning.fingerprint("epa"), db.get_meta(nflread.STAMP))
         if _cache["key"] == key and _cache["ctx"]:
             return _cache["ctx"]
 
@@ -41,6 +43,10 @@ def get(force_download=False):
 
         ratings, pre_game = elo.build(games, Config.ELO_START_SEASON, k=T["elo_k"],
                                      hfa_pts=T["elo_hfa"], revert=T["elo_revert"])
+        eff = None
+        if db.query_one("SELECT 1 AS x FROM nflv_team_week LIMIT 1"):
+            eff = efficiency.build(games, T)
+            db.set_meta("epa_backtest", [r for r in efficiency.backtest(games, pre_game, T, weights=(0.0, 0.1))])
         ctx = {
             "games": games,
             "by_espn": nflverse.by_espn_id(games),
@@ -49,6 +55,7 @@ def get(force_download=False):
             "ratings": ratings,
             "pre_game": pre_game,
             "starter_qbs": nflverse.starting_qbs(games),
+            "efficiency": eff,
         }
         _cache.update(key=key, ctx=ctx)
         return ctx

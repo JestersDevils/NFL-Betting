@@ -160,7 +160,17 @@ def game(gid):
         "game.html", g=card, pred=pred, factors=factors, detail=detail, books=books, best_ev=best_ev,
         injuries=db.query("SELECT * FROM injuries WHERE game_id=? ORDER BY team, status, position", (gid,)),
         experts=db.query("SELECT * FROM expert_picks WHERE game_id=? ORDER BY source, expert", (gid,)),
-        teams=TEAMS)
+        teams=TEAMS, stats=_matchup_stats(g))
+
+
+def _matchup_stats(g):
+    from ..services import stats
+    try:
+        return stats.matchup(g)
+    except Exception:  # noqa: BLE001 - a stats problem never breaks the game page
+        import logging
+        logging.getLogger("nflbet").exception("matchup stats failed")
+        return None
 
 
 @bp.route("/api/game/<gid>/series")

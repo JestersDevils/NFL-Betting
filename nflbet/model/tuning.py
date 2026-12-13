@@ -24,6 +24,11 @@ GROUPS = [
     ("injuries", "Injuries & rest", "Applied to the Elo component only, since the market already prices news."),
     ("weather", "Weather (totals)", "Adjustments to the expected total for outdoor games."),
     ("experts", "Expert picks", ""),
+    ("efficiency", "Team efficiency (nflverse EPA)",
+     "Offence and defence EPA per play from nflverse team stats (nflreadpy), weighted toward recent games, turned "
+     "into points by a fit on earlier seasons. Its weight is 0 by default: in an out-of-sample backtest over the "
+     "2013-2025 seasons it added nothing on top of the closing line and Elo (see the numbers below). It is still "
+     "shown on every game page."),
     ("elo", "Elo ratings", "Margin-of-victory Elo built from nflverse results. Changing these rebuilds the ratings."),
     ("paper", "Paper distributions (Dmochowski 2023)",
      "How the outcome distribution given the line is estimated. Changing these refits every distribution "
@@ -38,6 +43,8 @@ P = {
     "w_espn_fpi": dict(g="weights", d=0.13, lo=0, hi=1, step=0.01, label="ESPN FPI predictor"),
     "w_elo":      dict(g="weights", d=0.15, lo=0, hi=1, step=0.01, label="Elo + injuries + rest"),
     "w_experts":  dict(g="weights", d=0.10, lo=0, hi=1, step=0.01, label="Expert picks"),
+    "w_epa":      dict(g="weights", d=0.0, lo=0, hi=1, step=0.01, label="Team efficiency (nflverse EPA)",
+                       help="0 by default: the backtest on Model tuning -> Team efficiency found no gain"),
     "w_polymarket": dict(g="weights", d=0.08, lo=0, hi=1, step=0.01, label="Polymarket price (pricing only)",
                          help="moneyline mid, used only when Polymarket's bid/ask spread is 10c or less"),
     # sportsbook consensus
@@ -68,6 +75,13 @@ P = {
     # experts
     "expert_ats_scale": dict(g="experts", d=3.0, lo=0, hi=8, step=0.5, label="ATS consensus swing (pts)",
                              help="Shift from all experts on one side ATS vs split evenly"),
+    # team efficiency (nflverse)
+    "epa_games":     dict(g="efficiency", d=16, lo=3, hi=40, step=1, label="Games in the rating", refit="epa"),
+    "epa_decay":     dict(g="efficiency", d=0.92, lo=0.5, hi=1, step=0.01, label="Weight per game further back",
+                          refit="epa"),
+    "epa_carry":     dict(g="efficiency", d=0.6, lo=0, hi=1, step=0.05, label="Last season's games count as",
+                          refit="epa"),
+    "epa_min_games": dict(g="efficiency", d=3, lo=1, hi=10, step=1, label="Min games for a rating", refit="epa"),
     # elo
     "elo_k":      dict(g="elo", d=20, lo=1, hi=60, step=1, label="K factor", refit="elo"),
     "elo_hfa":    dict(g="elo", d=40, lo=0, hi=100, step=1, label="Home-field advantage (Elo pts; 25 = 1 pt)", refit="elo"),
@@ -132,5 +146,10 @@ def grouped(values=None):
     for gid, title, desc in GROUPS:
         items = [{"key": k, **spec, "value": values[k], "changed": values[k] != spec["d"]}
                  for k, spec in P.items() if spec["g"] == gid]
+        if gid == "efficiency":
+            bt = db.get_meta("epa_backtest") or []
+            if bt:
+                desc += " Backtest (fit on earlier seasons only): " + "; ".join(
+                    f"{r['name']}: miss {r['mae']:.2f} pts, Brier {r['brier']:.4f}" for r in bt) + f" ({bt[0]['games']} games)."
         out.append({"id": gid, "title": title, "desc": desc, "items": items})
     return out

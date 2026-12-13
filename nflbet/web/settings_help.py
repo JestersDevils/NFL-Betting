@@ -218,6 +218,26 @@ STRATEGY = {
         "lead_catch": ("Kalshi must have moved less than this share of the sportsbook move.",
                        "0.5 = Kalshi has covered less than half the move, so there is still room to catch up."),
     },
+    "lead_lag": {
+        "require_lead": ("1 = trade a kind (game winners, spreads, totals) only while the measurement says the "
+                         "sportsbooks lead Kalshi and buying the gap has paid after fees.",
+                         "The measurement uses this app's own Kalshi scans next to the sportsbook consensus over the "
+                         "last 4 days, before kickoff. 0 trades the gap whatever it says, which is useful only to test "
+                         "it in paper."),
+        "max_age_min": ("Only buy within this many minutes after the sportsbook probability last changed.",
+                        "The lead is short-lived: once Kalshi has had time to react, the gap is usually gone. The "
+                        "measurement applies the same rule, so its result is what this setting would have made."),
+        "min_move": ("A sportsbook move at least this big (in probability) counts as an update in the who-leads test.",
+                     "Smaller moves are mostly rounding in the odds and say little about who leads."),
+        "min_trades": ("A holding time needs at least this many test trades before it can be called profitable.", ""),
+        "refresh_min": ("How often the measurement is re-run in the background.", "It reads only the database."),
+        "hold_min": ("Sell after this many minutes. 0 = use the holding time the measurement found most profitable.",
+                     "The measurement tests 5, 15, 30, 60 and 120 minutes, after Kalshi's fees in and out."),
+        "default_hold_min": ("Holding time used until the measurement has found a profitable one.", ""),
+        "exit_on_catch_up": ("1 = sell early once Kalshi's mid has reached the books' probability.",
+                             "The gap has closed, so there is nothing left to wait for."),
+        "min_volume": ("Only trade Kalshi contracts with at least this much volume.", ""),
+    },
     "flow": {
         "lookback_min": ("Minutes of recent Kalshi trades to read.", "Shorter reacts faster, longer is less noisy."),
         "big_size": ("A trade of at least this many contracts counts as 'large'.",
@@ -267,6 +287,17 @@ MODEL = {
     "w_kalshi": ("Weight of Kalshi's own game-winner price.",
                  "Converted to a margin through the paper's distribution. Keep it modest when trading Kalshi: a "
                  "large weight pulls the model toward the price it is trying to beat."),
+    "w_epa": ("Weight of the team-efficiency factor (offence and defence EPA per play from nflverse).",
+              "0 by default. Its backtest (Model tuning -> Team efficiency) fit on earlier seasons only found that it "
+              "made the blend of the closing line and Elo slightly worse at every weight: the line already prices "
+              "team efficiency. Raise it only if you want the model to lean on recent play anyway."),
+    "epa_games": ("How many recent games (this season and last) make up a team's EPA rating.",
+                  "More games are steadier; fewer react faster. 16 tested best of the settings tried."),
+    "epa_decay": ("Weight of each game relative to the next more recent one.",
+                  "0.92 = a game 8 games back counts about half as much as the latest."),
+    "epa_carry": ("How much last season's games count compared with this season's.",
+                  "Rosters change between seasons, so last season's games count for less."),
+    "epa_min_games": ("A team needs at least this many games before it gets a rating.", ""),
     "w_polymarket": ("Weight of Polymarket's moneyline mid (pricing data only).",
                      "Converted to a margin like Kalshi's. Used only when Polymarket's spread is 10¢ or less."),
     "w_espn_fpi": ("Weight of ESPN's FPI win probability.", "A power-rating model independent of betting markets."),

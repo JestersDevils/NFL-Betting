@@ -53,6 +53,7 @@ class Config:
     EXPERT_SOURCES_PATH = BASE_DIR / "expert_sources.json"
     NFLVERSE_CACHE = DATA_DIR / "nflverse_games.csv"
     ELO_START_SEASON = 2012
+    NFLREAD_INTERVAL_MINUTES = 360      # nflverse stats via nflreadpy (current season; past seasons copied once)
 
     @classmethod
     def set_env(cls, name: str, value):

@@ -5,3 +5,4 @@ python-dotenv>=1.0
 apscheduler>=3.10,<4
 tzdata>=2024.1
 cryptography>=42
+nflreadpy>=0.1.5  # nflverse team / player stats, injuries, rosters (optional: the app runs without it)

@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 from .. import db
 from ..config import Config
 from ..model import predictor, tuning
-from ..sources import espn, experts, kalshi, odds_api, polymarket, weather
+from ..model import efficiency
+from ..sources import espn, experts, kalshi, nflread, odds_api, polymarket, weather
 from ..teams import TEAMS
 from . import context, grading
 
@@ -380,6 +381,8 @@ def build_context(g, ctx):
         "weather": db.query_one("SELECT * FROM weather WHERE game_id=?", (gid,)),
         "indoor": bool(g["indoor"]) or TEAMS.get(g["home"], {}).get("roof") == "dome",
         "experts": db.query("SELECT * FROM expert_picks WHERE game_id=?", (gid,)),
+        "efficiency": efficiency.for_game(ctx.get("efficiency"), nv["game_id"] if nv else None, g["home"], g["away"],
+                                          g.get("season"), bool(g.get("neutral"))),
         "offers": _latest_offers(gid),
     }
 
@@ -450,6 +453,11 @@ def refresh_all(force_odds=False, force_experts=False):
         return "refresh already running"
     try:
         db.set_meta("refresh_running", True)
+        if force_odds or _due(nflread.STAMP, Config.NFLREAD_INTERVAL_MINUTES):
+            if nflread.available():
+                _step("nflverse stats (nflreadpy)", nflread.sync)
+            else:
+                db.set_status("nflverse stats (nflreadpy)", False, "nflreadpy is not installed: pip install nflreadpy")
         _step("nflverse + model", lambda: (context.get(), "distributions, Elo and rest days loaded")[1])
         _step("ESPN scoreboard", pull_espn)
         if Config.ODDS_API_KEY and (force_odds or _due("last_odds_pull", Config.ODDS_API_INTERVAL_MINUTES)):

@@ -97,7 +97,7 @@ def predict(ctx, spread_model, total_model):
     open_total, kalshi_home_prob, fpi_home_prob, elo (rh, ra, hfa), injuries, starter_qbs,
     rest (home, away), weather, indoor, experts, offers [{book, market, side, point, price}]."""
     T = tuning.get()
-    WEIGHTS = {k: T[f"w_{k}"] for k in ("market", "kalshi", "polymarket", "espn_fpi", "elo", "experts")}
+    WEIGHTS = {k: T[f"w_{k}"] for k in ("market", "kalshi", "polymarket", "espn_fpi", "elo", "experts", "epa")}
     MOMENTUM, MOMENTUM_CAP = T["momentum"], T["momentum_cap"]
     factors = []
     mus = {}
@@ -182,6 +182,13 @@ def predict(ctx, spread_model, total_model):
         if wt:
             mus["experts"] = est / wt
             factors.append({"key": "experts", "name": "Expert picks", "detail": "; ".join(parts)})
+
+    # 6. team efficiency (nflverse EPA per play) -----------------------------
+    if ctx.get("efficiency"):
+        mu_e, detail = ctx["efficiency"]
+        mus["epa"] = mu_e
+        factors.append({"key": "epa", "name": "Team efficiency (nflverse EPA/play)",
+                        "detail": detail + ("" if WEIGHTS["epa"] > 0 else "; shown only (weight 0)")})
 
     mus = {k: v for k, v in mus.items() if WEIGHTS[k] > 0} or mus
     if not mus:

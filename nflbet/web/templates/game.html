@@ -75,6 +75,49 @@
 </div>
 {% endif %}
 
+{% if stats %}
+<div class="card scroll">
+  <h2>Team stats {{ stats.season }} <span class="muted small">(nflverse via nflreadpy; regular season; EPA per play, ranks of 32)</span></h2>
+  <table>
+    <tr><th>Team</th><th class="num">Games</th><th class="num">Off EPA/play</th><th class="num">Def EPA/play allowed</th>
+      <th class="num">Pass yds/g</th><th class="num">Rush yds/g</th><th class="num">Allowed pass / rush yds/g</th>
+      <th class="num">Giveaways / takeaways per g</th><th class="num">Sacks allowed / made per g</th></tr>
+    {% for t in stats.teams %}{% set l = t.line %}
+    <tr><td><b>{{ t.team }}</b></td>
+      {% if l %}<td class="num">{{ l.games }}</td>
+      <td class="num">{{ l.off_epa|signed(3) if l.off_epa is not none else '' }} <span class="muted small">#{{ t.rank_off }}</span></td>
+      <td class="num">{{ l.def_epa|signed(3) if l.def_epa is not none else '' }} <span class="muted small">#{{ t.rank_def }}</span></td>
+      <td class="num">{{ l.pass_yds|num(0) }}</td><td class="num">{{ l.rush_yds|num(0) }}</td>
+      <td class="num">{{ l.d_pass_yds|num(0) }} / {{ l.d_rush_yds|num(0) }}</td>
+      <td class="num">{{ l.giveaways|num(1) }} / {{ l.takeaways|num(1) }}</td>
+      <td class="num">{{ l.sacks_allowed|num(1) }} / {{ l.sacks|num(1) }}</td>
+      {% else %}<td colspan="8" class="muted">no games this season yet</td>{% endif %}</tr>
+    {% endfor %}
+  </table>
+  <div class="grid cols-2" style="margin-top:12px">
+  {% for t in stats.teams %}
+    <div>
+      <h3>{{ t.team }}</h3>
+      {% if t.qb %}
+      <div class="small"><b>QB {{ t.qb.name }}</b>{% if t.qb.season %}: {{ t.qb.season.cmp }}/{{ t.qb.season.att }}, {{ t.qb.season.yds|num(0) }} yds, {{ t.qb.season.td }} TD, {{ t.qb.season.ints }} INT, EPA/dropback {{ t.qb.season.epa_db|signed(2) if t.qb.season.epa_db is not none else '' }}, CPOE {{ t.qb.season.cpoe|signed(1) if t.qb.season.cpoe is not none else '' }} ({{ t.qb.season.g }} games){% endif %}</div>
+      {% if t.qb.recent %}<table class="small"><tr><th>Wk</th><th>Opp</th><th class="num">Cmp/Att</th><th class="num">Yds</th><th class="num">TD/INT</th><th class="num">EPA/db</th><th class="num">CPOE</th></tr>
+        {% for r in t.qb.recent %}<tr><td>{{ r.week }}</td><td>{{ r.opponent }}</td><td class="num">{{ r.completions }}/{{ r.attempts }}</td><td class="num">{{ r.pass_yards|num(0) }}</td><td class="num">{{ r.pass_tds }}/{{ r.interceptions }}</td><td class="num">{{ r.epa_db|signed(2) if r.epa_db is not none else '' }}</td><td class="num">{{ r.cpoe|signed(1) if r.cpoe is not none else '' }}</td></tr>{% endfor %}
+      </table>{% endif %}
+      {% endif %}
+      <div class="small" style="margin-top:6px">
+        {% for p in t.leaders.rush %}<div>Rush: {{ p.name }} ({{ p.position }}) {{ p.car }} car, {{ p.yds|num(0) }} yds, {{ p.td }} TD</div>{% endfor %}
+        {% for p in t.leaders.rec %}<div>Rec: {{ p.name }} ({{ p.position }}) {{ p.rec }}/{{ p.tgt }} tgt, {{ p.yds|num(0) }} yds, {{ p.td }} TD{% if p.share %}, {{ p.share|pct }} target share{% endif %}</div>{% endfor %}
+        {% for p in t.leaders.def %}<div>Def: {{ p.name }} ({{ p.position }}) {{ p.sacks|num(1) }} sacks, {{ p.ints or 0 }} INT</div>{% endfor %}
+        {% if t.depth %}<div class="muted">Depth chart starters: {% for d in t.depth %}{{ d.pos }} {{ d.name }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+      </div>
+      {% if t.injuries %}<div class="small" style="margin-top:6px"><b>Official injury report:</b>
+        {% for i in t.injuries %}<span class="badge {{ 'bad' if i.report_status == 'Out' else 'warn' if i.report_status == 'Doubtful' else 'neutral' }}">{{ i.report_status }}</span> {{ i.name }} ({{ i.position }}{{ ', ' ~ i.injury if i.injury }}){{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 {% if books %}
 <div class="card scroll">
   <h2>Every sportsbook <span class="muted small">(line, price, and expected profit per 1-unit stake: Eq. 3 / Eq. 4; outlined = best +EV)</span></h2>

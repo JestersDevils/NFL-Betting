@@ -17,6 +17,8 @@ Research behind each one (see README -> Strategies):
   book_gap     Ng, Peng, Tao & Zhou, "Price Discovery and Trading in Modern Prediction Markets":
                the deeper venue leads and the lagging one catches up. For NFL the sportsbook consensus is
                the deep market, so Kalshi prices that lag it are the trade.
+  lead_lag     Book-gap trading gated by this app's own measurement (leadlag.py): only while the sportsbooks have
+               been measured to lead Kalshi and buying the gap has paid, sell after the measured holding time.
   flow         Ng et al.: net order imbalance from LARGE trades predicts subsequent returns.
   combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
                calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
@@ -36,7 +38,8 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from .. import db
-from . import calibration, markets
+from ..model import tuning
+from . import calibration, leadlag, markets
 
 # ------------------------------------------------------------------ parameter registry
 COMMON = {
@@ -159,6 +162,31 @@ STRATEGIES = {
             "lead_catch": dict(d=0.5, lo=0, hi=1, step=0.05, label="Lead-lag: Kalshi moved less than this share of it"),
         },
     },
+    "lead_lag": {
+        "name": "Measured lead-lag",
+        "cite": "Measured on this app's own scan history; Ng, Peng, Tao & Zhou (SSRN 5331995)",
+        "summary": "Measures, from the app's own minute-by-minute Kalshi scans next to the sportsbook consensus, "
+                   "whether Kalshi follows the sportsbooks after their odds move, and what buying the gap would have "
+                   "made after fees at holding times of 5 to 120 minutes (game winners, spreads and totals "
+                   "separately, before kickoff, last 4 days). Right after a sportsbook update it buys the Kalshi side "
+                   "that is cheaper than the books by at least the minimum edge after fees, then sells after the "
+                   "most profitable holding time measured, or as soon as Kalshi has caught up. It trades a kind only "
+                   "while the measurement says the sportsbooks lead and the gap has paid.",
+        "order": "take", "default_on": False,
+        "params": {
+            **_c(min_ev=0.02, min_edge=0.03),
+            "require_lead": dict(d=1, lo=0, hi=1, step=1, label="Only while measured: sportsbooks lead (1 = yes)",
+                                 help="0 = trade the gap whatever the measurement says (to test it in paper)"),
+            "max_age_min": dict(d=30, lo=1, hi=720, step=1, label="Sportsbook update no older than (min)"),
+            "min_move": dict(d=0.01, lo=0.001, hi=0.2, step=0.001, label="Book move that counts as an update (prob)"),
+            "min_trades": dict(d=10, lo=1, hi=1000, step=1, label="Test trades needed for a holding time"),
+            "refresh_min": dict(d=60, lo=10, hi=1440, step=5, label="Re-measure every (min)"),
+            "hold_min": dict(d=0, lo=0, hi=1440, step=5, label="Hold for (min, 0 = measured best)"),
+            "default_hold_min": dict(d=30, lo=1, hi=1440, step=5, label="Hold when nothing is measured yet (min)"),
+            "exit_on_catch_up": dict(d=1, lo=0, hi=1, step=1, label="Sell early once Kalshi caught up (1 = yes)"),
+            "min_volume": dict(d=0, lo=0, hi=1e6, step=100, label="Min Kalshi contract volume"),
+        },
+    },
     "flow": {
         "name": "Large-trade order flow",
         "cite": "Ng, Peng, Tao & Zhou (SSRN 5331995)",
@@ -274,7 +302,8 @@ def view():
         items = [{"key": k, **p, "value": st[sid][k], "changed": st[sid][k] != p["d"]}
                  for k, p in spec["params"].items()]
         out.append({"id": sid, **{k: spec[k] for k in ("name", "cite", "summary", "order")},
-                    "enabled": st[sid]["enabled"], "items": items})
+                    "enabled": st[sid]["enabled"], "items": items,
+                    "status": leadlag.status(st[sid], tuning.get()["kalshi_fee_rate"]) if sid == "lead_lag" else None})
     return out
 
 
@@ -634,8 +663,30 @@ def run_combo(cfg, env):
     return out
 
 
+def run_lead_lag(cfg, env):
+    r = leadlag.refresh(cfg, env["fee_take"])        # re-measures in the background when due
+    out = []
+    for c in env["contracts"].values():
+        if c.get("book_p") is None or (c["volume"] or 0) < cfg["min_volume"]:
+            continue
+        ok, v = leadlag.tradable(c["kind"], cfg, r)
+        if not ok:
+            continue
+        age = leadlag.book_age_min(c, env)
+        if age is None or age > cfg["max_age_min"]:
+            continue
+        hold = leadlag.hold_minutes(cfg, c["kind"], r)
+        why = (f"books {c['book_p']:.3f}, updated {age:.0f} min ago; measured: {v['leader'] if v else 'not yet'}; "
+               f"hold {hold:g} min")
+        for o in take_sides("lead_lag", cfg, env, c, c["book_p"], why):
+            o["hold_min"] = hold
+            out.append(o)
+    return out
+
+
 RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
-           "book_gap": run_book_gap, "flow": run_flow, "combo": run_combo}   # combo last: reuses flow reads
+           "book_gap": run_book_gap, "lead_lag": run_lead_lag, "flow": run_flow,
+           "combo": run_combo}   # combo last: reuses flow reads
 
 
 def generate(env, only_enabled=True):

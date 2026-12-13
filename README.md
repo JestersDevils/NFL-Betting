@@ -59,7 +59,7 @@ Two ways to run it on a Mac:
 ## Pages
 
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
-- **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
+- **Game page**: line-movement and win-probability charts, how each source fed the prediction, every sportsbook's prices with expected profit per offer, team stats from nflverse (EPA per play on offence and defence with league ranks, yards, turnovers and sacks per game, the starting QB's season and last three games, the leading rusher, receivers and pass rushers, depth-chart starters and the official injury report), injuries, weather, Kalshi, and expert picks. You can add your own expert picks here.
 - **Results history**: week-by-week record straight-up, ATS, totals and moneyline, with units and ROI. You can toggle backfilled weeks on or off.
 - **Sources**: the status of each source, a manual refresh, and the expert articles found.
 - **Strategy results** (trading version): choose **All strategies** or any single strategy. Each view shows:
@@ -84,6 +84,7 @@ Two ways to run it on a Mac:
 | CBS Sports | Expert SU/ATS picks table, plus weekly picks articles |
 | NBC Sports, FOX Sports, ESPN, Yahoo, USA Today, SI | Weekly picks/prediction articles (best-effort parsing; edit `expert_sources.json`) |
 | nflverse | All results and closing lines since 1999. Used for the outcome distributions, Elo, rest days, starting QBs and backfill. |
+| nflverse via [nflreadpy](https://pypi.org/project/nflreadpy/) | Team stats per game since 1999 (plays, yards, passing / rushing EPA, turnovers), player stats per game since 2010 (passing EPA and CPOE, rushing, receiving, defence), official injury reports and rosters since 2010, and the current depth chart. Copied into the database every 6 hours (past seasons once). Used for the team-efficiency factor and the game page's team stats. Optional: without nflreadpy installed the Sources page says so and everything else works. (nfl-data-py, the older package, needs numpy < 2 and pandas < 2, which do not install on current Python.) |
 | Open-Meteo | Stadium-hour forecast (wind, precipitation, temperature) |
 
 ## Model: Dmochowski (2023)
@@ -96,6 +97,17 @@ All betting calculations follow [Dmochowski, J. P. (2023). *A statistical theory
    `E[home] = φh − F(s)(1+φh)` (Eq. 3), `E[visitor] = F(s)(1+φv) − 1` (Eq. 4). A bet is recommended only when this is above 0, i.e. outside the 0.476 / 0.524 quantile no-bet band at −110 (Theorem 2). Moneylines are the case `s = 0`.
 
 Results are graded in units. A 1-unit bet wins φ or loses 1.
+
+### Team efficiency (nflverse EPA)
+
+Each team's offence EPA per play and defence EPA per play allowed, from the nflverse team stats, over its last 16
+games (this season and last; each game further back counts 0.92 as much, last season's games 0.6). The difference
+between the two teams becomes points through a least-squares fit on earlier seasons (home edge about 2.2 points).
+It is listed on every game page, but its **weight is 0 by default**: in an out-of-sample backtest over 3,743 games
+from 2013 to 2025 (each season predicted from a fit on earlier seasons only), adding it to the closing line and Elo
+made the blend slightly worse at every weight tried (average miss 9.91 points without it, 9.94 at weight 0.10; the
+closing line alone misses by 9.90). The Model tuning page shows the current backtest and lets you change the weight
+and the window.
 
 ## Version 2: Kalshi trading (`run_trading.py`)
 
@@ -169,6 +181,7 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 | Favorite-longshot fade | Model-free recalibration p = logistic(slope × logit(price)); slope > 1 means cheap contracts are overpriced. The bias is scaled down as kickoff nears. Buys NO only by default | Bürgi, Deng & Whelan, *Makers and Takers* (2025/26); Le, *Decomposing Crowd Wisdom* (2026); Becker (2026) |
 | Passive maker quotes | Rest limit orders inside the spread below fair value and pay the maker fee only when filled. Required edge widens with the contract's logit-space belief volatility; quoting pauses after jumps | Bürgi, Deng & Whelan (takers lose far more than makers); Becker (2026); Dalen, *Toward Black-Scholes for Prediction Markets* (2025) |
 | Sportsbook leads Kalshi | Use only the de-vigged sportsbook consensus (and the paper's F at the consensus line) as the leading price; buy Kalshi when it lags by more than the gap | Ng, Peng, Tao & Zhou, *Price Discovery and Trading in Modern Prediction Markets* (SSRN) |
+| Measured lead-lag | Measures on the app's own scan history whether Kalshi follows the sportsbooks after their odds move, and trades the gap only for the kinds where the books lead and buying the gap has paid after fees; sells after the most profitable measured holding time or once Kalshi has caught up | Measured here (see below); Ng, Peng, Tao & Zhou |
 | Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
 | Combined signals | Pools the model, sportsbook, Polymarket, calibrated-Kalshi and (optionally) order-flow probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
 
@@ -245,6 +258,24 @@ The Favorite-longshot and Maker strategies use the fitted curve when "Use the fi
 - **Lead-lag trigger** (Sportsbook leads Kalshi strategy): optionally trade only when the sportsbook probability moved within a window and Kalshi has not followed. It uses the engine's own history of both prices, so its resolution is limited by how often odds refresh.
 - Changing the de-vig method or sharp weight re-derives the stored prices without spending Odds API credits.
 
+### Measured lead-lag
+
+The engine saves Kalshi's bid / ask on every scan (about once a minute) next to the sportsbook-only probability of the
+same contract (`kalshi_ticks`, kept 4 days). The strategy measures on that history, in the background every
+*Re-measure every* minutes, separately for game winners, spreads and totals, before kickoff only:
+- **Who leads**: the sportsbook odds are pulled every few hours, so the books' probability changes in steps. For every
+  step of at least *Book move that counts as an update*, how much of that move had Kalshi already made in the hour
+  before, and how much did it make in the hour after? Mostly after = the sportsbooks lead. (Mostly before can also
+  mean the books moved some time before the pull saw it; the pull times cannot tell those apart.)
+- **Trading test** (no orders): within *Sportsbook update no older than* of an update, buy the Kalshi side that is
+  cheaper than the books by the minimum edge after the taker fee, and sell at the bid 5, 15, 30, 60 or 120 minutes
+  later, fees both ways. That is the strategy's own entry rule, so the average is what it would have made.
+- It trades a kind only while that kind's verdict is "Sportsbooks lead" and at least one holding time made money over
+  *Test trades needed* trades (set *Only while measured* to 0 to test it regardless, in paper).
+- **Exits**: after the holding time (the measured best unless set), or early once Kalshi's mid has reached the books'
+  probability. These run every scan, with auto-trading on or off, and not with the kill switch on. Take profit /
+  stop loss still apply too. The Tuning page shows the latest measurement.
+
 ### Maker news pauses
 
 The Maker strategy stops quoting, and cancels resting orders:
@@ -271,6 +302,10 @@ In paper mode, maker fills are simulated conservatively: a resting bid fills onl
 ## Security
 
 The app only answers on localhost. Every form and button sends a per-session CSRF token, so other websites open in your browser can't trigger trades or settings changes. The session secret is generated per install in `data/`.
+
+## Tests
+
+`.venv\Scripts\python -m unittest discover tests` (the Measured lead-lag strategy and its exits).
 
 ## Caveats
 

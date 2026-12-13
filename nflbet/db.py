@@ -162,6 +162,39 @@ CREATE TABLE IF NOT EXISTS exit_rules (
     updated TEXT, PRIMARY KEY (mode, ticker, side)
 );
 CREATE TABLE IF NOT EXISTS calib_events (event TEXT PRIMARY KEY, status TEXT, ts TEXT);
+-- nflverse data via nflreadpy (sources/nflread.py): team and player stats per game, official injury reports,
+-- rosters and the current depth chart
+CREATE TABLE IF NOT EXISTS nflv_team_week (
+    season INTEGER, week INTEGER, season_type TEXT, team TEXT, opponent TEXT, game_id TEXT,
+    plays INTEGER, pass_att INTEGER, sacks INTEGER, carries INTEGER,
+    pass_yards REAL, rush_yards REAL, pass_epa REAL, rush_epa REAL, pass_tds INTEGER, rush_tds INTEGER,
+    interceptions INTEGER, fumbles_lost INTEGER, first_downs INTEGER, penalty_yards REAL,
+    PRIMARY KEY (season, week, season_type, team)
+);
+CREATE INDEX IF NOT EXISTS ix_nflv_tw_game ON nflv_team_week(game_id);
+CREATE TABLE IF NOT EXISTS nflv_player_week (
+    player_id TEXT, name TEXT, position TEXT, team TEXT, opponent TEXT,
+    season INTEGER, week INTEGER, season_type TEXT,
+    completions INTEGER, attempts INTEGER, pass_yards REAL, pass_tds INTEGER, interceptions INTEGER, sacks INTEGER,
+    pass_epa REAL, cpoe REAL, carries INTEGER, rush_yards REAL, rush_tds INTEGER, rush_epa REAL,
+    targets INTEGER, receptions INTEGER, rec_yards REAL, rec_tds INTEGER, rec_epa REAL, target_share REAL,
+    def_tackles REAL, def_sacks REAL, def_interceptions INTEGER, fantasy_ppr REAL,
+    PRIMARY KEY (player_id, season, week, season_type)
+);
+CREATE INDEX IF NOT EXISTS ix_nflv_pw_team ON nflv_player_week(team, season, week);
+CREATE TABLE IF NOT EXISTS nflv_injuries (
+    season INTEGER, week INTEGER, season_type TEXT, team TEXT, gsis_id TEXT, name TEXT, position TEXT,
+    report_status TEXT, injury TEXT, practice_status TEXT,
+    PRIMARY KEY (season, week, season_type, team, gsis_id)
+);
+CREATE TABLE IF NOT EXISTS nflv_rosters (
+    season INTEGER, team TEXT, gsis_id TEXT, name TEXT, position TEXT, depth_position TEXT, jersey INTEGER,
+    status TEXT, years_exp INTEGER, PRIMARY KEY (season, team, gsis_id)
+);
+CREATE TABLE IF NOT EXISTS nflv_depth (
+    team TEXT, pos TEXT, rank INTEGER, name TEXT, gsis_id TEXT, as_of TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_nflv_depth ON nflv_depth(team);
 """
 
 MIGRATIONS = [
