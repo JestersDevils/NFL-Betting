@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -422,6 +422,48 @@ def save_strategy(sid):
         flash(f"Not saved: {e}")
     _after_tuning_change(False)
     return redirect(url_for("main.tuning_page") + f"#s-{sid}")
+
+
+_SCORES = {"t": 0.0, "err": None}
+
+
+@bp.route("/api/scores")
+def api_scores():
+    """This week's games with live scores and totals for the strip under the menu on every page.
+    The ESPN scoreboard is re-read at most every 30 s (every page polls this) and saved to the games table."""
+    import time
+    from ..services import refresh
+    from ..sources import espn
+    if time.monotonic() - _SCORES["t"] > 30:
+        _SCORES["t"] = time.monotonic()
+        try:
+            for g in espn.parse_events(espn.fetch_scoreboard()):
+                refresh.upsert_game(g)
+            _SCORES["err"] = None
+        except Exception as e:  # noqa: BLE001  fall back to the last scores saved
+            _SCORES["err"] = str(e)
+    wk = db.get_meta("current_week") or {}
+    q = "SELECT * FROM games WHERE season=? AND season_type=? AND week=? ORDER BY kickoff, id"
+    games = db.query(q, (wk.get("season"), wk.get("season_type"), wk.get("week"))) if wk.get("week") else []
+    if not games:
+        now = datetime.now(timezone.utc)
+        games = db.query("SELECT * FROM games WHERE kickoff>=? AND kickoff<=? ORDER BY kickoff, id",
+                         ((now - timedelta(days=4)).isoformat(), (now + timedelta(days=4)).isoformat()))
+    out = []
+    for g in games:
+        line = db.query_one("SELECT total FROM consensus WHERE game_id=? AND total IS NOT NULL AND fetched_at<=? "
+                            "ORDER BY fetched_at DESC LIMIT 1", (g["id"], g["kickoff"])) or \
+            db.query_one("SELECT total FROM consensus WHERE game_id=? AND total IS NOT NULL ORDER BY fetched_at "
+                         "DESC LIMIT 1", (g["id"],))
+        hs, as_ = g["home_score"], g["away_score"]
+        pts = hs + as_ if hs is not None and as_ is not None else None
+        out.append({"id": g["id"], "home": g["home"], "away": g["away"], "home_score": hs, "away_score": as_,
+                    "state": g["status"], "detail": g["status_detail"], "kickoff": g["kickoff"],
+                    "points": pts, "line": line["total"] if line else None})
+    live = [x for x in out if x["state"] == "in"]
+    return jsonify({"games": out, "live": len(live), "error": _SCORES["err"],
+                    "points": sum(x["points"] or 0 for x in out if x["state"] in ("in", "post")),
+                    "week": wk})
 
 
 @bp.route("/news")

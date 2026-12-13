@@ -99,3 +99,19 @@ details summary::marker { color: var(--text-secondary); }
 .exit-fs { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 10px; margin: 0 0 10px; }
 .exit-fs legend { font-size: 12px; font-weight: 600; padding: 0 4px; }
 tr.totals td { border-top: 2px solid var(--border); }
+
+/* live score strip under the menu (scores.js) */
+.scorebar { border-top: 1px solid var(--border); background: var(--surface-2); }
+.scorebar .inner { max-width: 1500px; margin: 0 auto; padding: 6px 20px; display: flex; gap: 14px; align-items: center; }
+.scorebar .sb-sum { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.scorebar .sb-games { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.sb-game { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; min-width: 172px; flex: 0 0 auto; padding: 4px 8px;
+           border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); color: var(--text-primary);
+           font-size: 12px; line-height: 1.35; text-decoration: none; }
+.sb-game:hover { border-color: var(--accent); text-decoration: none; }
+.sb-game .tm { font-weight: 600; }
+.sb-game .sc { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.sb-game .lose { color: var(--text-secondary); font-weight: 500; }
+.sb-game .st, .sb-game .tot { grid-column: 1 / -1; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+.sb-game.live { border-color: var(--good); }
+.sb-game.live .st { color: var(--good); font-weight: 600; }
