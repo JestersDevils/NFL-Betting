@@ -172,10 +172,6 @@ class LineConditionalModel:
     def median(self, line, delta=0.0):
         return self.quantile(0.5, line, delta)
 
-    def stratum_size(self, line):
-        k = self.strata.get(line)
-        return k.n if k else 0
-
     # -- convert a win probability into a median margin using the pooled shape
     def margin_for_prob(self, p_home):
         """Median margin mu such that P(m > 0) = p_home under the pooled residual shape."""

@@ -70,7 +70,7 @@ def is_sharp(book):
 # Shin (1993): assumes a share z of insider money; the solution shrinks longshots more than favourites,
 #   which matches the favourite-longshot bias. Strumbelj (2014, IJF) finds it better calibrated.
 # power: p_i = pi_i ** k with k chosen so the probabilities sum to 1.
-DEVIG_METHODS = {0: "proportional", 1: "shin", 2: "power"}
+# devig(method=): 0 proportional, 1 Shin, 2 power.
 
 
 def devig(implied, method=1):

@@ -1,9 +1,6 @@
 """Matchup stats for the game page, from the nflverse tables (sources/nflread.py). Read-only; empty when not synced."""
 from .. import db
 
-POST_TYPES = ("POST", "WC", "DIV", "CON", "SB")
-
-
 def _season_rows(season):
     """This season's regular-season team games with the opponent's offence as this team's defence."""
     rows = db.query("SELECT t.*, o.plays AS d_plays, o.pass_epa AS d_pass_epa, o.rush_epa AS d_rush_epa, "

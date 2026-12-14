@@ -10,10 +10,9 @@ phi = (1 - c - f) / (c + f) and expected profit per $1 staked is Eq. 3: phi - F(
 """
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 
 from ..http import get_json
-from ..model.distribution import ev_home
 from ..teams import team_abbr
 
 PUBLIC = "https://api.elections.kalshi.com/trade-api/v2"
@@ -143,23 +142,3 @@ def describe(c, home, away):
     if c["kind"] == "spread":
         return f"{c['team']} wins by {c['strike'] + 0.5:g}+"
     return f"Total over {c['strike']:g}"
-
-
-def price_sides(c, p_yes, fee_rate=TAKER_RATE):
-    """Both ways to trade a contract at the touch: buy YES at the ask, buy NO at 1 - yes_bid."""
-    sides = []
-    if c["yes_ask"] and 0 < c["yes_ask"] < 1:
-        sides.append(("YES", c["yes_ask"], p_yes, "bid", c["yes_ask"], c["yes_ask_size"]))
-    if c["yes_bid"] and 0 < c["yes_bid"] < 1:
-        sides.append(("NO", round(1 - c["yes_bid"], 4), 1 - p_yes, "ask", c["yes_bid"], c["yes_bid_size"]))
-    out = []
-    for side, price, p, book_side, api_price, size in sides:
-        k = price + fee(100, price, fee_rate) / 100        # per-contract cost incl. fee (100-lot estimate)
-        phi = (1 - k) / k
-        out.append({"side": side, "price": price, "p": p, "phi": phi, "ev": ev_home(1 - p, phi),
-                    "edge": p - k, "book_side": book_side, "api_price": api_price, "size": size})
-    return out
-
-
-def now_utc():
-    return datetime.now(timezone.utc)

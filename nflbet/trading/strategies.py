@@ -272,14 +272,6 @@ def save(sid, form):
     return cur
 
 
-def set_enabled(sid, on):
-    saved = db.get_meta("strategy_settings") or {}
-    cur = settings()[sid]
-    cur["enabled"] = bool(on)
-    saved[sid] = cur
-    db.set_meta("strategy_settings", saved)
-
-
 def reset(sid):
     saved = db.get_meta("strategy_settings") or {}
     saved.pop(sid, None)

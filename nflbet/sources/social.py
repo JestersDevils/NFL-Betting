@@ -408,22 +408,3 @@ def recent(hours=48, game_id=None, team=None, news_only=False, limit=200):
     if news_only:
         q += " AND is_news=1"
     return db.query(q + " ORDER BY ts DESC LIMIT ?", (*args, limit))
-
-
-def reparse(days=6):
-    """Re-read player statuses from stored posts (after the parser changes); returns the games touched."""
-    players, positions, games = _player_index(), _positions(), _games_by_team()
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
-    touched = set()
-    with db.connect() as c:
-        for p in c.execute("SELECT id, account, ts, text FROM social_posts WHERE ts>=?", (since,)).fetchall():
-            sts = [(n, t, st) for n, t, st in statuses_in(p["text"], players) if t in games]
-            c.execute("DELETE FROM social_status WHERE post_id=?", (p["id"],))
-            c.execute("UPDATE social_posts SET statuses=? WHERE id=?",
-                      ("; ".join(f"{n}: {'expected to play' if st == 'active' else st}" for n, t, st in sts), p["id"]))
-            for n, t, st in sts:
-                c.execute("INSERT INTO social_status(post_id, game_id, team, player, position, status, ts, account) "
-                          "VALUES(?,?,?,?,?,?,?,?)", (p["id"], games[t]["id"], t, n, positions.get(n.lower()), st,
-                                                      (p["ts"] or "").replace("Z", "+00:00"), p["account"]))
-                touched.add(games[t]["id"])
-    return touched
