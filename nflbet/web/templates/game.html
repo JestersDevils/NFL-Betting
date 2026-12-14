@@ -163,9 +163,11 @@
       <div class="small muted">{{ w.description }} · source: {{ w.source }} · {{ w.fetched_at|et }}</div>
     {% else %}<div class="muted">No forecast yet (available ~15 days out).</div>{% endif %}
 
-    <h2 style="margin-top:18px">Kalshi</h2>
-    {% if g.kalshi %}<div>{{ g.home }} {{ g.kalshi.home_prob|pct(1) }} · {{ g.away }} {{ g.kalshi.away_prob|pct(1) }} <span class="muted small">· volume {{ g.kalshi.volume }} · {{ g.kalshi.tickers }}</span></div>
-    {% else %}<div class="muted">No open Kalshi market matched.</div>{% endif %}
+    <h2 style="margin-top:18px">Kalshi <span class="kl-dot" title="live"></span> <span class="muted small" data-kalshi-age></span></h2>
+    {% if g.kalshi %}<div>{{ g.home }} <b data-kalshi-home="{{ g.id }}">{{ g.kalshi.home_prob|pct(1) }}</b> · {{ g.away }} <b data-kalshi-away="{{ g.id }}">{{ g.kalshi.away_prob|pct(1) }}</b> <span class="muted small">· volume <span data-kalshi-vol="{{ g.id }}">{{ g.kalshi.volume }}</span></span></div>
+    {% else %}<div class="muted" data-kalshi-none="{{ g.id }}">No open Kalshi market matched.</div>{% endif %}
+    <details style="margin-top:6px"><summary class="small">Every Kalshi contract on this game, live</summary>
+      <div class="scroll"><table class="small" data-kalshi-table="{{ g.id }}"><tr><td class="muted">Loading…</td></tr></table></div></details>
 
     <h2 style="margin-top:18px">Polymarket <span class="muted small">pricing only, never traded</span></h2>
     {% if g.poly and g.poly.home_prob is not none %}<div>{{ g.home }} {{ g.poly.home_prob|pct(1) }} · {{ g.away }} {{ (1 - g.poly.home_prob)|pct(1) }} <span class="muted small">· moneyline mid · volume ${{ '{:,.0f}'.format(g.poly.volume or 0) }} · {{ g.poly.fetched_at|et }}</span></div>

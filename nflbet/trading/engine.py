@@ -309,18 +309,24 @@ class Engine:
                     "realized": realized, "totals": self._totals(positions)}
         now = time.monotonic()
         cached = getattr(self, "_live_port", None)
-        if cached and cached[0] == s["mode"] and now - cached[1] < 5:   # Kalshi rate-limits; the UI polls often
+        if cached and cached[0] == s["mode"] and now - cached[1] < 3:   # Kalshi rate-limits; the UI polls often
             return cached[2]
         cl = self.client()
         bal = cl.balance()
         cash = float(bal.get("balance_dollars") or (bal.get("balance", 0) / 100))
         positions, exposure, value = [], 0.0, 0.0
         raw = [p for p in cl.positions() if float(p.get("position_fp") or 0) != 0]
-        try:   # price positions on the account's own exchange: the demo exchange has its own prices
-            books = cl.markets(p["ticker"] for p in raw) if raw else {}
+        books = {}
+        for p in raw:   # the real-time feed streams the account's own exchange (demo has its own prices)
+            q = self._feed_quote(p["ticker"], s["mode"])
+            if q:
+                books[p["ticker"]] = {"yes_bid_dollars": q["yes_bid"], "yes_ask_dollars": q["yes_ask"],
+                                      "last_price_dollars": q["last"]}
+        missing = [p["ticker"] for p in raw if p["ticker"] not in books]
+        try:   # anything the feed doesn't carry: ask the exchange
+            books.update(cl.markets(missing) if missing else {})
         except Exception as e:  # noqa: BLE001
             log.warning("position quotes: %s", e)
-            books = {}
         for p in raw:
             n = float(p.get("position_fp") or 0)
             side = "YES" if n > 0 else "NO"
@@ -386,7 +392,20 @@ class Engine:
         return {k: sum((x.get(k) or 0) for x in positions) for k in keys}
 
     def _quote(self, ticker):
-        return self.contracts.get(ticker) or self.held_quotes.get(ticker)
+        """The contract as of the last scan, with bid / ask / last from the real-time feed when it streams
+        the exchange this mode trades on (demo exchange in demo mode, production otherwise)."""
+        base = self.contracts.get(ticker) or self.held_quotes.get(ticker)
+        live = self._feed_quote(ticker)
+        if not live:
+            return base
+        return {**(base or live), **{k: live[k] for k in ("yes_bid", "yes_ask", "last") if k in live}}
+
+    def _feed_quote(self, ticker, mode=None):
+        from .feed import FEED
+        mode = mode or self.settings()["mode"]
+        if FEED.fresh(10) and FEED.env == ("demo" if mode == "demo" else "live"):
+            return FEED.quotes.get(ticker)
+        return None
 
     def _mark(self, ticker, side, book=None):
         c = book or self._quote(ticker)

@@ -4,17 +4,17 @@ A local Python (Flask) website that shows every NFL line and how it has moved. I
 
 ## Quick start
 
-Double-click **`run.bat`** for the analysis site, or **`run_trading.bat`** for the version 2 trading screen. It creates the virtual environment if needed, installs requirements, creates `.env` from the template if it's missing, starts the server and opens your browser.
+Double-click **`run.bat`** to start the full app (site, insider news, live scores, real-time Kalshi prices and the Live trading screen) in a command window titled "NFL Lines Lab (port 5001)". It creates the virtual environment if needed, installs requirements, creates `.env` from the template if it's missing, starts the server and opens your browser.
 
 Or manually:
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python run.py
+.venv\Scripts\python run_trading.py
 ```
 
-Open http://127.0.0.1:5000. Then open **Settings** and paste your Odds API key. The key is saved to `.env`, and you can also put it there yourself (see `.env.example`).
+Open http://127.0.0.1:5001. (`run.py` still starts the analysis site alone on port 5000 for development; the launchers no longer offer it.) Then open **Settings** and paste your Odds API key. The key is saved to `.env`, and you can also put it there yourself (see `.env.example`).
 
 On first launch the app pulls this week's games and backfills prior weeks in the background, which takes about a minute. After that a scheduler refreshes every source on its own interval.
 
@@ -93,7 +93,7 @@ Two ways to run it on a Mac:
 |---|---|
 | The Odds API | Every US book's spread, total and moneyline. Snapshots build the line history. |
 | ESPN (public API) | Schedule and scores, DraftKings open/current lines, FPI Matchup Predictor, injuries, forecast |
-| Kalshi | `KXNFLGAME` game-winner contract prices (plus the full spread/total ladders and settled-market history in the trading version) |
+| Kalshi | `KXNFLGAME` game-winner contract prices (plus the full spread/total ladders and settled-market history in the trading version). **Real time**: a background websocket (`nflbet/trading/feed.py`) streams every open NFL game/spread/total contract from the exchange your trading mode uses (demo: `wss://external-api-ws.demo.kalshi.co/trade-api/ws/v2`; live/paper: production; `KALSHI_WS_URL` overrides), falling back to 2-second polling if the socket is down. Pages update Kalshi odds every 2 s, game pages list every contract live, the trading engine prices from the feed, and production prices reach the model within a minute (demo prices never feed the model). |
 | Polymarket | Moneyline, spread-ladder and total-ladder quotes for each NFL game (Gamma API). **Market data and pricing only: nothing is ever traded there.** The moneyline mid is a model signal, used only when its bid/ask spread is 10¢ or tighter. The Kalshi screens show it next to each matching contract. |
 | CBS Sports | Expert SU/ATS picks table, plus weekly picks articles |
 | Bluesky | Insider posts, read every 5 minutes from the public API (no key). Default accounts: Ian Rapoport, Adam Schefter, 32BeatWriters, PFF, MySportsUpdate, NFLBet and an NFL news reposter bot; edit the list in Settings. In December 2026 only Rapoport, 32BeatWriters and the bot were posting there. |
@@ -127,7 +127,7 @@ and the window.
 
 ## Version 2: Kalshi trading (`run_trading.py`)
 
-Double-click **`run_trading.bat`**, or run:
+Double-click **`run.bat`** (`run_trading.bat` does the same), or run:
 
 ```powershell
 .venv\Scripts\python run_trading.py      # http://127.0.0.1:5001/trading

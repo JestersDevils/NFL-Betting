@@ -44,6 +44,14 @@ def _px(m, field):
 
 
 def fetch_contracts(kinds=("game", "spread", "total")):
+    """Open NFL contracts: from the live feed (feed.py) when it is fresh, else straight from Kalshi."""
+    from .feed import FEED
+    if FEED.fresh(10):
+        return FEED.contracts(kinds)
+    return fetch_contracts_api(kinds)
+
+
+def fetch_contracts_api(kinds=("game", "spread", "total")):
     out = []
     for kind in kinds:
         cursor = None

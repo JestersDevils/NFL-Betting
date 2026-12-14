@@ -1,4 +1,4 @@
-// Live trading screen: polls /api/trading/state every 10 s and re-renders. Helpers: tradecommon.js
+// Live trading screen: polls /api/trading/state every 3 s and re-renders. Helpers: tradecommon.js
 let chart = null, formFilled = false, last = null, SNAME = {};
 const openPos = new Set();   // positions whose entry details are expanded
 const openExit = new Set();  // positions whose exit-rule editor is open
@@ -321,4 +321,4 @@ refresh().then(() => {
   const m = location.hash.match(/^#game=(.+)$/);
   if (m) showGame(decodeURIComponent(m[1]));
 });
-setInterval(refresh, 10000);
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);   // positions are priced from the real-time Kalshi feed

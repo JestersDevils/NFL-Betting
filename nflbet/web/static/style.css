@@ -115,3 +115,11 @@ tr.totals td { border-top: 2px solid var(--border); }
 .sb-game .st, .sb-game .tot { grid-column: 1 / -1; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
 .sb-game.live { border-color: var(--good); }
 .sb-game.live .st { color: var(--good); font-weight: 600; }
+
+/* live Kalshi prices (kalshi_live.js) */
+.kl-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); vertical-align: middle; }
+.kl-dot.on { background: var(--good); }
+.kl-up { animation: kl-up 2s ease-out; }
+.kl-down { animation: kl-down 2s ease-out; }
+@keyframes kl-up { from { background: var(--good-bg, rgba(40, 160, 80, .25)); } to { background: transparent; } }
+@keyframes kl-down { from { background: var(--bad-bg, rgba(220, 60, 60, .25)); } to { background: transparent; } }

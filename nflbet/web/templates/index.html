@@ -60,7 +60,7 @@
   <table>
     <tr>
       <th>Kickoff</th><th>Matchup (away @ home)</th><th>Home spread<br><span class="small">open → now</span></th>
-      <th>Total<br><span class="small">open → now</span></th><th class="num">Books<br>home %</th><th class="num">Kalshi<br>home %</th>
+      <th>Total<br><span class="small">open → now</span></th><th class="num">Books<br>home %</th><th class="num" title="Kalshi mid price, updated live every few seconds">Kalshi<br>home % <span class="kl-dot" title="live"></span></th>
       <th class="num">ESPN FPI<br>home %</th><th>Model pick</th><th>Fair line</th><th>Spread bet</th><th>Total bet</th><th>ML bet</th>
       <th>Weather</th><th>Key injuries</th><th>Result</th>
     </tr>
@@ -72,7 +72,7 @@
       <td>{{ movement(c.open_spread, c.cons.home_spread) }}{% if c.cons.books and c.cons.source == 'odds_api' %}<br><span class="muted small">{{ c.cons.books }} books</span>{% endif %}</td>
       <td>{% if c.open_total is not none and c.cons.total is not none and c.open_total != c.cons.total %}<span class="muted small">{{ c.open_total }} →</span> <b class="{{ 'move-up' if c.cons.total > c.open_total else 'move-down' }}">{{ c.cons.total }}</b>{% else %}<b>{{ c.cons.total if c.cons.total is not none else '–' }}</b>{% endif %}</td>
       <td class="num">{{ c.cons.home_prob|pct }}</td>
-      <td class="num">{{ c.kalshi.home_prob|pct }}</td>
+      <td class="num"><span data-kalshi-home="{{ c.id }}">{{ c.kalshi.home_prob|pct }}</span></td>
       <td class="num">{{ c.info.fpi_home_prob|pct }}</td>
       <td>{% if p %}<b>{{ p.pick_team }}</b> {{ (p.home_prob if p.pick_team == c.home else 1 - p.home_prob)|pct }}
           <span class="badge {{ p.confidence }}">{{ p.confidence }}</span>{% else %}–{% endif %}</td>

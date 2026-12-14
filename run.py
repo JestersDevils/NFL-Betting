@@ -20,6 +20,8 @@ def start_scheduler():
                   id="refresh", max_instances=1, coalesce=True)
     sched.add_job(refresh.pull_social, "interval", minutes=Config.SOCIAL_INTERVAL_MINUTES,
                   id="social", max_instances=1, coalesce=True)
+    from nflbet.trading.feed import FEED      # live Kalshi prices every KALSHI_FEED_SECONDS
+    FEED.start(Config.KALSHI_FEED_SECONDS)
     sched.start()
     return sched
 

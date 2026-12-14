@@ -466,6 +466,14 @@ def api_scores():
                     "week": wk})
 
 
+@bp.route("/api/kalshi/live")
+def api_kalshi_live():
+    """Live Kalshi odds for every matched game (and every contract of ?game=<id>), from the feed thread."""
+    from ..trading.feed import FEED
+    FEED.start(Config.KALSHI_FEED_SECONDS)       # no-op when already running
+    return jsonify(FEED.view(request.args.get("game") or None))
+
+
 @bp.route("/news")
 def news_page():
     from ..sources import social

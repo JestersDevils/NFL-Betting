@@ -1,9 +1,11 @@
 @echo off
-REM NFL Lines Lab quick start.
-REM   run.bat           -> analysis site  (http://127.0.0.1:5000)
-REM   run.bat trading   -> v2 with Kalshi trading screen (http://127.0.0.1:5001/trading)
+REM NFL Lines Lab: the full app - lines, predictions, insider news, live scores, real-time Kalshi prices
+REM and the Live trading screen - at http://127.0.0.1:5001/trading
 setlocal
 cd /d "%~dp0"
+set "NAME=NFL Lines Lab (port 5001)"
+set "URL=http://127.0.0.1:5001/trading"
+title %NAME% - starting...
 
 if not exist ".venv\Scripts\python.exe" (
     echo Creating virtual environment...
@@ -28,16 +30,11 @@ if not exist ".env" (
     echo Created .env from .env.example - add your Odds API key there or on the Sources page.
 )
 
-if /i "%~1"=="trading" (
-    set "URL=http://127.0.0.1:5001/trading"
-    set "SCRIPT=run_trading.py"
-) else (
-    set "URL=http://127.0.0.1:5000"
-    set "SCRIPT=run.py"
-)
+title %NAME%
 
-echo Starting %SCRIPT% at %URL%  (Ctrl+C to stop)
+echo Starting NFL Lines Lab at %URL%  (Ctrl+C or close this window to stop)
 start "" cmd /c "timeout /t 4 >nul & start "" %URL%"
-".venv\Scripts\python.exe" %SCRIPT%
+".venv\Scripts\python.exe" run_trading.py
+title %NAME% - stopped
 
 endlocal
