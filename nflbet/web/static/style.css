@@ -123,3 +123,4 @@ tr.totals td { border-top: 2px solid var(--border); }
 .kl-down { animation: kl-down 2s ease-out; }
 @keyframes kl-up { from { background: var(--good-bg, rgba(40, 160, 80, .25)); } to { background: transparent; } }
 @keyframes kl-down { from { background: var(--bad-bg, rgba(220, 60, 60, .25)); } to { background: transparent; } }
+.update-banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }

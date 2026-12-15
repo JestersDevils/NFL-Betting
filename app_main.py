@@ -44,6 +44,10 @@ def main(argv):
 
     print(f"NFL Lines Lab {'v2 (trading)' if trading else '(analysis)'}")
     print(f"Data folder: {BASE_DIR}")
+    from nflbet import updates
+    if updates.VERSION:
+        print(f"Version {updates.VERSION} (checks GitHub for a newer release; a banner on every page links to it)")
+        updates.status()          # starts the first check in the background; prints a notice if one is found
     if trading:
         import run_trading as entry
         s = entry.ENGINE.settings()

@@ -50,12 +50,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # tags, for the version of a build that isn't for a release
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt pyinstaller
       - name: Build
+        env:   # the version stamped into the app (it checks GitHub for newer releases)
+          APP_VERSION: ${{ github.event.inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
         run: python packaging/build.py
 
       - name: Smoke test (start the app, load pages, stop it)

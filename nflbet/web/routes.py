@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
 
-from .. import db
+from .. import db, updates
 from ..config import Config
 from ..model.distribution import payout
 from ..services import refresh
@@ -64,7 +64,7 @@ def register_filters(app):
     def inject():
         return {"current_week": db.get_meta("current_week") or {}, "week_label": week_label,
                 "last_refresh": db.get_meta("last_refresh"), "refresh_running": db.get_meta("refresh_running"),
-                "has_key": bool(Config.ODDS_API_KEY)}
+                "has_key": bool(Config.ODDS_API_KEY), "update": updates.status(), "app_version": updates.VERSION}
 
 
 def _windows():

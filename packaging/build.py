@@ -14,7 +14,29 @@ ROOT = Path(__file__).resolve().parent.parent
 SEP = os.pathsep   # PyInstaller --add-data separator: ';' on Windows, ':' on macOS/Linux
 
 
+def version():
+    """The release tag this build is for: APP_VERSION (set by the GitHub workflow), else the newest tag here."""
+    v = os.environ.get("APP_VERSION", "").strip()
+    if not v:
+        try:
+            v = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], cwd=ROOT, text=True).strip()
+        except Exception:  # noqa: BLE001
+            v = ""
+    return v or "dev"
+
+
 def main():
+    stamp = ROOT / "nflbet" / "_build.py"      # read by nflbet/updates.py; only packaged builds have it
+    ver = version()
+    stamp.write_text(f'VERSION = "{ver}"\n', encoding="utf-8")
+    print(f"Building version {ver}", flush=True)
+    try:
+        build()
+    finally:
+        stamp.unlink(missing_ok=True)          # a source checkout never checks for updates
+
+
+def build():
     data = [("nflbet/web/templates", "nflbet/web/templates"),
             ("nflbet/web/static", "nflbet/web/static"),
             ("nflbet/model/weights", "nflbet/model/weights"),     # trained LSTM (numpy only at run time)
