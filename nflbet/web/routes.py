@@ -433,11 +433,11 @@ def api_scores():
     The ESPN scoreboard is re-read at most every 30 s (every page polls this) and saved to the games table."""
     import time
     from ..services import refresh
-    from ..sources import espn
     if time.monotonic() - _SCORES["t"] > 30:
         _SCORES["t"] = time.monotonic()
         try:
-            for g in espn.parse_events(espn.fetch_scoreboard()):
+            _wk, games, done, _data = refresh.current_scoreboard()   # moves to next week once all are final
+            for g in games + done:
                 refresh.upsert_game(g)
             _SCORES["err"] = None
         except Exception as e:  # noqa: BLE001  fall back to the last scores saved

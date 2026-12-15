@@ -42,6 +42,31 @@ def current_week(data):
     }
 
 
+def calendar_weeks(data):
+    """[(season_type, week), ...] in order from the scoreboard's calendar (preseason, regular, postseason)."""
+    out = []
+    for sec in ((data.get("leagues") or [{}])[0].get("calendar") or []):
+        for e in sec.get("entries") or []:
+            try:
+                out.append((int(sec["value"]), int(e["value"])))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return out
+
+
+def adjacent_week(data, wk, step):
+    """The week `step` places after (1) or before (-1) wk on the calendar, crossing into the next or
+    previous season type (week 18 -> Wild Card); None at either end."""
+    seq = calendar_weeks(data)
+    try:
+        i = seq.index((int(wk.get("season_type")), int(wk.get("week")))) + step
+    except (TypeError, ValueError):
+        return None
+    if not 0 <= i < len(seq):
+        return None
+    return {"season": wk.get("season"), "season_type": seq[i][0], "week": seq[i][1]}
+
+
 def _dig(d, *path):
     for p in path:
         if not isinstance(d, dict):

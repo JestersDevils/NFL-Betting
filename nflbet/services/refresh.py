@@ -93,16 +93,40 @@ def store_espn_odds(g, now):
                    o.get("total"), g.get("home_record"), g.get("away_record")))
 
 
-def pull_espn():
-    now = db.utcnow()
+def current_scoreboard():
+    """ESPN's scoreboard week, moved on to the next calendar week once every game in it is final: ESPN only
+    switches weeks on Wednesday morning, so after Monday night it would keep showing a finished week with no
+    upcoming games. Saves the week to meta current_week. Returns (week, its games, finished games skipped, data)."""
     data = espn.fetch_scoreboard()
     wk = espn.current_week(data)
-    db.set_meta("current_week", wk)
-    games = espn.parse_events(data)
-    # previous week too, so final scores land for grading
-    if wk["week"] and wk["week"] > 1:
+    games, done = espn.parse_events(data), []
+    for _ in range(3):
+        if not games or any(g["status"] != "post" for g in games):
+            break
+        nxt = espn.adjacent_week(data, wk, 1)
+        if not nxt:
+            break
         try:
-            games += espn.parse_events(espn.fetch_scoreboard(wk["season"], wk["season_type"], wk["week"] - 1))
+            nxt_games = espn.parse_events(espn.fetch_scoreboard(nxt["season"], nxt["season_type"], nxt["week"]))
+        except Exception:
+            break
+        if not nxt_games:      # next round not scheduled yet (e.g. playoff matchups not set)
+            break
+        done += games
+        wk, games = nxt, nxt_games
+    db.set_meta("current_week", wk)
+    return wk, games, done, data
+
+
+def pull_espn():
+    now = db.utcnow()
+    wk, games, done, data = current_scoreboard()
+    games = games + done
+    # previous week too, so final scores land for grading
+    prev = None if done else espn.adjacent_week(data, wk, -1)
+    if prev:
+        try:
+            games += espn.parse_events(espn.fetch_scoreboard(prev["season"], prev["season_type"], prev["week"]))
         except Exception:
             pass
     for g in games:
