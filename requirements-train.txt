@@ -1,4 +1,6 @@
-# LSTM daily retraining only (python manage.py train-lstm / the daily job). The app and the packaged builds run
-# the model in numpy and never need it. PyTorch publishes no Intel-Mac (macOS x86_64) packages, so the
-# launchers install this file on a best-effort basis.
+# Training only: torch for the LSTM and the in-game networks (python manage.py train-lstm / inplay-backtest and the
+# daily job), scikit-learn for the in-game tree models. The app and the packaged builds run every model in numpy
+# and never need either. PyTorch publishes no Intel-Mac (macOS x86_64) packages, so the launchers install this
+# file on a best-effort basis and fall back to scikit-learn alone.
 torch>=2.5
+scikit-learn>=1.5

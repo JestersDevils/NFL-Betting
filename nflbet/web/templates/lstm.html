@@ -4,7 +4,12 @@
 {% macro money(v) -%}<span class="{{ 'ev-pos' if v > 0 else ('ev-neg' if v < 0 else '') }}">{{ '%+.2f'|format(v) }}</span>{%- endmacro %}
 {% macro res(x) -%}<span class="badge {{ {'W': 'win', 'L': 'loss', 'P': 'push'}[x] }}">{{ x }}</span>{%- endmacro %}
 {% block content %}
-<h1>LSTM game model</h1>
+<div class="toolbar"><h1>LSTM game model</h1>
+  <form method="post" action="{{ url_for('main.lstm_rerun') }}" style="margin-left:auto">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn" type="submit" {% if rerun.state == 'running' or not torch %}disabled{% endif %}
+      title="Add any newly finished week to the backtest, then retrain on every game played">Rerun</button></form></div>
+{% if rerun.state %}<div class="flash">Rerun: <b>{{ rerun.state }}</b> · {{ rerun.msg }}</div>{% endif %}
 <div class="sub">The Trading_Strategies stacked-LSTM network trained on each team's last 10 games (scores, covers and overs, offence and
   defence EPA, sacks, turnovers, pace, QB changes, rest) plus the matchup for the game (starting QB, players ruled out, unit vs unit)
   and the current line. It predicts the winner, the expected spread and the expected total.

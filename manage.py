@@ -6,6 +6,8 @@
     python manage.py train-lstm [SEEDS]             retrain the live LSTM game model (needs torch: pip install torch)
     python manage.py lstm-backtest [--redo]         walk-forward weekly LSTM backtest, 2025-26 (needs torch)
     python manage.py lstm-holdout                   one-off 80/10/10 LSTM study (needs torch)
+    python manage.py inplay-backtest [model ...]    in-game prices, network + trees, Monte Carlo policy search, 2026 backtest
+                                                    (models: inplay inplay_gbt inplay_rf inplay_tree; default all)
 """
 import sys
 
@@ -31,6 +33,12 @@ def main(argv):
     elif cmd == "lstm-backtest":
         from nflbet.model import lstm
         lstm.backtest_weeks(redo="--redo" in argv)
+    elif cmd == "inplay-backtest":
+        from nflbet.model import inplay
+        inplay.collect_ticks()
+        if inplay.current(inplay.STATE_W) is None:
+            inplay.train_state(2025)
+        inplay.run_backtest(models=[a for a in argv[2:] if a in inplay.MODELS] or None)
     elif cmd == "lstm-holdout":
         from nflbet.model import lstm
         lstm.holdout()

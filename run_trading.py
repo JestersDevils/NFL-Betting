@@ -35,6 +35,10 @@ def start_scheduler():
                   id="social", max_instances=1, coalesce=True)
     sched.add_job(refresh.retrain_lstm, "interval", hours=1, id="lstm", max_instances=1, coalesce=True,
                   next_run_time=datetime.now() + timedelta(minutes=5))   # retrains once a day, first check at start
+    sched.add_job(refresh.inplay_step, "interval", seconds=Config.INPLAY_SECONDS, id="inplay",
+                  max_instances=1, coalesce=True)
+    sched.add_job(refresh.pull_weather_live, "interval", minutes=Config.WEATHER_LIVE_MINUTES, id="weather_live",
+                  max_instances=1, coalesce=True)
     from nflbet.trading.feed import FEED      # live Kalshi prices every KALSHI_FEED_SECONDS
     FEED.start(Config.KALSHI_FEED_SECONDS)
     sched.start()

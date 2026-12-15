@@ -56,6 +56,18 @@ def auto():
     return jsonify({"ok": True})
 
 
+@bp.post("/trading/strategy-enabled")
+def strategy_enabled():
+    from . import strategies
+    try:
+        d = request.get_json(silent=True) or request.form
+        key = d.get("key") or "enabled"
+        cur = strategies.set_enabled(d.get("sid", ""), str(d.get("on")) == "1", key)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "enabled": cur["enabled"], key: cur[key]})
+
+
 @bp.post("/trading/kill")
 def kill():
     try:

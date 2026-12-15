@@ -50,8 +50,9 @@ fi
 echo "Installing / updating libraries..."
 .venv/bin/python -m pip install -q --disable-pip-version-check --upgrade pip
 .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt
-# torch: only for the LSTM daily retrain (no Intel-Mac packages exist); the app runs without it
-.venv/bin/python -m pip install -q --disable-pip-version-check -r requirements-train.txt 2>/dev/null || echo "torch not installed: the LSTM keeps its shipped weights"
+# torch / scikit-learn: only for retraining the LSTM and the in-game models (torch has no Intel-Mac packages); the app runs without them
+.venv/bin/python -m pip install -q --disable-pip-version-check -r requirements-train.txt 2>/dev/null || \
+  .venv/bin/python -m pip install -q --disable-pip-version-check scikit-learn 2>/dev/null || echo "training libraries not installed: the models keep their shipped weights"
 
 if [ ! -f .env ] && [ -f .env.example ]; then
   cp .env.example .env

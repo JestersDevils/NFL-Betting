@@ -25,6 +25,7 @@ builds need no torch. Training (python manage.py train-lstm) needs torch.
 """
 import bisect
 import json
+import logging
 import math
 import threading
 import time
@@ -35,6 +36,8 @@ from pathlib import Path
 import numpy as np
 
 from .. import db
+
+log = logging.getLogger("nflbet.lstm")
 
 WEIGHTS = Path(__file__).resolve().parent / "weights" / "nfl_lstm.npz"
 LOOKBACK, MIN_PRIOR, SCALE = 10, 3, 14.0
@@ -152,8 +155,11 @@ class History:
 
 def _static(g, line, total, f):
     from .matchup import SPREAD_FEATS, TOTAL_FEATS
+    from . import wx
     vals = [line / SCALE, total / 45 - 1, float(bool(g.get("div_game"))),
             float((g.get("roof") or "").lower() in ("dome", "closed"))]
+    # weather: archive for past games, the app's forecast (in-game: rest-of-game forecast) for upcoming ones
+    vals += list(wx.vector(g, wx.live_row(g.get("espn")) if g.get("result") is None else None)[1:])
     if f:
         vals += [f["spread"][k] for k in SPREAD_FEATS] + [f["total"][k] for k in TOTAL_FEATS] + [1.0]
     else:
@@ -253,6 +259,9 @@ def upcoming(gctxs, ctx, market):
         xs.append(x)
         keys.append((gid, nv, line, tot, mk, adj, [i for i in merged if i.get("via")]))
     if not xs:
+        return {}
+    if len(w["meta"]["mean"]) != xs[0].shape[-1]:     # weights from before an input change: wait for the retrain
+        log.warning("LSTM weights expect %d inputs, now %d: retrain needed", len(w["meta"]["mean"]), xs[0].shape[-1])
         return {}
     pred = predict_raw(w, np.array(xs))
     out = {}

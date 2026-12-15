@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}In-game · NFL Lines Lab{% endblock %}
+{% macro money(v) -%}<span class="{{ 'ev-pos' if v > 0 else ('ev-neg' if v < 0 else '') }}">{{ '%+.2f'|format(v) }}</span>{%- endmacro %}
+{% macro pct1(v) -%}{{ '%+.1f'|format(v * 100) }}%{%- endmacro %}
+{% block content %}
+<div class="toolbar">
+  <div><h1>In-game models</h1>
+    <div class="sub">Trades only after kickoff, on three contracts per game: the home team to win (moneyline), the spread strike nearest the
+      pregame line and the total strike nearest the pregame total. A state network (every snap since 2012) and a Monte Carlo simulation of the
+      rest of the game price each contract, with the weather at the stadium (forecast before kickoff, refreshed every 5 minutes during the game). Then four models, each its own strategy, weigh that against the live Kalshi price and the other
+      strategies' pregame calls: a neural network, gradient boosted trees, a random forest and one decision tree. Each has its own
+      thresholds from its own Monte Carlo search, and every 15 s each decides: open, hold, close or reverse.</div></div>
+  <div style="margin-left:auto; display:flex; gap:8px">
+    <form method="post" action="{{ url_for('main.inplay_refresh') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn" type="submit">Refresh</button></form>
+    <form method="post" action="{{ url_for('main.inplay_rerun') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn" type="submit" {% if status.state == 'running' or not can_rerun %}disabled{% endif %}
+        title="Download new in-game prices, retrain the network and the trees, redo each Monte Carlo search and the 2026 backtest">Re-run backtest</button></form>
+  </div>
+</div>
+{% if status.state %}<div class="flash">Backtest rerun: <b>{{ status.state }}</b> · {{ status.msg }}</div>{% endif %}
+
+<div class="card">
+  <h2>The four models <span class="muted small">2026 = games none of them trained on · orders need the strategy on, Execute 1 (Tuning page) and auto-trading {{ 'on' if auto else '(now off)' }}</span></h2>
+  <table>
+    <tr><th>Model</th><th>Strategy</th><th>Orders</th><th class="num" title="Brier score on the last 20% of 2025 games (lower is better); Kalshi mid and the state simulation alone for comparison">Validation Brier<br><span class="small">model · Kalshi mid · simulation</span></th>
+      <th>Chosen option</th><th>Thresholds in use</th><th class="num">2026 P&amp;L</th><th class="num">2026 per game<br><span class="small">mean (5%–95%)</span></th><th class="num">Chance of a loss</th><th class="num">Per $1</th></tr>
+    {% for m in models %}{% set b = m.bt %}{% set c = m.chosen %}
+    <tr {% if m.id == sel.id %}style="font-weight:600"{% endif %}>
+      <td><a href="{{ url_for('main.inplay_page', m=m.id) }}">{{ m.name }}</a>{% if not m.trained %} <span class="badge neutral">not trained</span>{% endif %}</td>
+      <td>{% if m.cfg.enabled %}<span class="badge good">on</span>{% else %}<span class="badge neutral">off</span>{% endif %}</td>
+      <td class="small">{% if m.cfg.enabled and m.cfg.execute and auto %}placing{% else %}shown only{% endif %}</td>
+      <td class="num">{% if b %}{{ '%.4f'|format(b.meta_net.meta) }} <span class="muted small">· {{ '%.4f'|format(b.meta_net.kalshi_mid) }} · {{ '%.4f'|format(b.meta_net.state_mc) }}</span>{% else %}–{% endif %}</td>
+      <td class="small">{{ b.chosen|replace('_', ' ') if b else '–' }}</td>
+      <td class="small">open ≥ {{ '%.1f'|format(m.policy.enter_edge * 100) }}c · close {% if m.policy.close %}≥ {{ '%.1f'|format(m.policy.close_edge * 100) }}c{% else %}off{% endif %} · reverse {% if m.policy.reverse %}≥ {{ '%.1f'|format(m.policy.reverse_edge * 100) }}c{% else %}off{% endif %}<br><span class="muted">{{ m.policy.source }}; {{ m.policy.kinds|join('/') }}</span></td>
+      {% if c %}
+      <td class="num">{{ money(c.test.pnl) }} <span class="muted small">on ${{ '%.0f'|format(c.test.staked) }}</span></td>
+      <td class="num">{{ '%+.3f'|format(c.test.mean) }} <span class="muted small">({{ '%+.3f'|format(c.test.p5) }} to {{ '%+.3f'|format(c.test.p95) }})</span></td>
+      <td class="num">{{ (c.test.p_loss * 100)|round(0)|int }}%</td>
+      <td class="num">{% if c.test.staked %}{{ pct1(c.test.pnl / c.test.staked) }}{% else %}–{% endif %}</td>
+      {% else %}<td class="num muted" colspan="4">no backtest yet</td>{% endif %}</tr>
+    {% endfor %}
+  </table>
+  <p class="small muted">State network: {{ 'trained' if state_trained else 'not trained' }}. Turn strategies on or off on the Live trading page; set Execute and the manual thresholds on the
+    <a href="{{ url_for('main.tuning_page') }}">Tuning</a> page. When one model holds a contract, the others leave it alone.</p>
+</div>
+
+<div class="card">
+  <h2>Live games <span class="muted small">updated {{ live.ts|et if live.ts else 'never' }}{% if live.error %} · <span class="badge bad">{{ live.error }}</span>{% endif %}</span></h2>
+  {% if live.games %}
+  {% for g in live.games %}
+  <h3>{{ g.away }} {{ g.as|int }} @ {{ g.home }} {{ g.hs|int }} <span class="muted small">{{ g.detail }} · {{ g.home }} win {{ (g.win_p * 100)|round(1) }}% (simulated) · still to score {{ g.home }} {{ g.mu_h }}, {{ g.away }} {{ g.mu_a }} · pregame {{ g.home }} {{ (-g.line)|signed(1) }}, total {{ g.total }}{% if g.weather %} · weather {{ g.weather }}{% if g.weather_at %} (updated {{ g.weather_at|et }}){% endif %}{% endif %}</span></h3>
+  <div class="scroll"><table>
+    <tr><th>Contract</th><th class="num">Bid</th><th class="num">Ask</th><th class="num">Simulated p</th><th>Holding</th>
+      {% for sid, m in (live.models or {}).items() %}<th>{{ m.name }}<br><span class="small muted">p · decision{% if m.execute %} · placing{% endif %}</span></th>{% endfor %}</tr>
+    {% for c in g.contracts %}
+    <tr><td>{{ c.what }} <span class="muted small">{{ c.kind }}</span></td>
+      <td class="num">{{ '%.2f'|format(c.bid) }}</td><td class="num">{{ '%.2f'|format(c.ask) }}</td>
+      <td class="num">{{ (c.p_state * 100)|round(1) }}%</td><td>{{ c.position or '–' }}</td>
+      {% for sid in (live.models or {}) %}{% set d = c.models.get(sid) %}
+      <td class="small">{% if d %}<b>{{ (d.p * 100)|round(1) }}%</b>
+        <span class="badge {{ {'open': 'win', 'reverse': 'warn', 'close': 'neutral'}.get(d.action, '') }}">{{ d.action }}{% if d.side %} {{ d.side }}{% endif %}</span>
+        <br><span class="muted">{{ d.why }}</span>{% if d.done %}<br>{{ d.done }}{% endif %}{% else %}–{% endif %}</td>
+      {% endfor %}</tr>
+    {% endfor %}
+  </table></div>
+  {% endfor %}
+  {% else %}<p class="muted">{{ live.note or 'No game in progress.' }} Decisions appear here from kickoff; press Refresh to update now.</p>{% endif %}
+</div>
+
+<div class="toolbar" style="margin-top:12px; gap:6px">
+  {% for m in models %}<a class="btn {% if m.id != sel.id %}secondary{% endif %}" href="{{ url_for('main.inplay_page', m=m.id) }}">{{ m.name }}</a>{% endfor %}
+</div>
+{% set bt = sel.bt %}
+{% if bt %}
+<div class="card">
+  <h2>{{ sel.name }}: the ways to run it <span class="muted small">thresholds picked on 2025 by bootstrap resamples, then tested on 2026 games they never saw</span></h2>
+  {% if bt.model_info %}<p class="small muted">Model: {{ bt.model_info.n_trees }} tree{{ 's' if bt.model_info.n_trees != 1 }}, max depth {{ bt.model_info.max_depth }}{% if bt.model_info.learning_rate %}, learning rate {{ bt.model_info.learning_rate }}{% endif %}{% if bt.model_info.leaves %}, {{ bt.model_info.leaves }} leaves{% endif %}.
+    {% if bt.model_info.top %}Inputs it leans on most: {% for f, v in bt.model_info.top %}{{ f|replace('_', ' ') }} ({{ (v * 100)|round(0)|int }}%){% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>{% endif %}
+  <table>
+    <tr><th>Option</th><th>Thresholds</th><th class="num">2025: P&amp;L / game<br><span class="small">mean · 10th pct</span></th>
+      <th class="num">2026: P&amp;L</th><th class="num">2026: per game<br><span class="small">mean (5%–95%)</span></th><th class="num">2026: chance of a loss</th><th class="num">2026: per $1</th></tr>
+    {% for o in bt.options %}
+    <tr {% if o.option == bt.chosen %}style="font-weight:600"{% endif %}>
+      <td>{{ o.option|replace('_', ' ') }}{% if o.option == bt.chosen %} ★ chosen{% endif %}</td>
+      <td class="small">open {{ o.theta.enter_edge }} · close {{ o.theta.close_edge if o.theta.close else 'off' }} · reverse {{ o.theta.reverse_edge if o.theta.reverse else 'off' }} · cool {{ o.theta.cooldown_min }}m · max {{ o.theta.max_actions }} · {{ o.theta.kinds|join('/') }}</td>
+      <td class="num">{{ '%+.3f'|format(o.train.mean) }} · {{ '%+.3f'|format(o.train.p10) }}</td>
+      <td class="num">{{ money(o.test.pnl) }} <span class="muted small">on ${{ '%.0f'|format(o.test.staked) }}</span></td>
+      <td class="num">{{ '%+.3f'|format(o.test.mean) }} <span class="muted small">({{ '%+.3f'|format(o.test.p5) }} to {{ '%+.3f'|format(o.test.p95) }})</span></td>
+      <td class="num">{{ (o.test.p_loss * 100)|round(0)|int }}%</td>
+      <td class="num">{% if o.test.staked %}{{ pct1(o.test.pnl / o.test.staked) }}{% else %}–{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="small muted">One contract per position, Kalshi taker fees ({{ bt.fee_rate }} × p × (1 − p)) on every buy and sell, prices = the one-minute
+    bid/ask, game state = plays at least 30 s before each minute, unsold positions settle at the result. Run {{ bt.ts|et }}.</p>
+</div>
+
+<div class="card">
+  <h2>{{ sel.name }}: 2026 season, week by week <span class="muted small">option "{{ bt.chosen|replace('_', ' ') }}"</span></h2>
+  {% set tot = namespace(p=0, s=0, o=0, c=0, r=0, g=0) %}
+  <table>
+    <tr><th>Week</th><th class="num">Games</th><th class="num">Opens</th><th class="num">Closes</th><th class="num">Reversals</th><th class="num">Staked</th><th class="num">P&amp;L</th></tr>
+    {% for w in bt.weeks|reverse %}{% set tot.p = tot.p + w.pnl %}{% set tot.s = tot.s + w.staked %}{% set tot.o = tot.o + w.opens %}{% set tot.c = tot.c + w.closes %}{% set tot.r = tot.r + w.reverses %}{% set tot.g = tot.g + w.games|length %}
+    <tr><td><details><summary><b>Week {{ w.week }}</b></summary>
+        <table class="small">
+          <tr><th>Game</th><th>Final</th><th>Trades</th><th class="num">P&amp;L</th></tr>
+          {% for g in w.games %}<tr><td>{{ g.game }}</td><td>{{ g.final }}</td>
+            <td>{% for t in g.trades %}{{ t.when }} {{ t.kind }}: {{ t.action }} @ {{ t.price }}{% if not loop.last %}; {% endif %}{% else %}<span class="muted">no trades</span>{% endfor %}</td>
+            <td class="num">{{ money(g.pnl) }}</td></tr>{% endfor %}
+        </table></details></td>
+      <td class="num">{{ w.games|length }}</td><td class="num">{{ w.opens }}</td><td class="num">{{ w.closes }}</td><td class="num">{{ w.reverses }}</td>
+      <td class="num">{{ '%.2f'|format(w.staked) }}</td><td class="num">{{ money(w.pnl) }}</td></tr>
+    {% endfor %}
+    <tr style="font-weight:600"><td>Season</td><td class="num">{{ tot.g }}</td><td class="num">{{ tot.o }}</td><td class="num">{{ tot.c }}</td><td class="num">{{ tot.r }}</td>
+      <td class="num">{{ '%.2f'|format(tot.s) }}</td><td class="num">{{ money(tot.p) }}{% if tot.s %} <span class="muted small">({{ pct1(tot.p / tot.s) }} per $1)</span>{% endif %}</td></tr>
+  </table>
+</div>
+{% else %}
+<div class="card"><p class="muted">No backtest yet for the {{ sel.name|lower }}. Press <b>Re-run backtest</b> (needs {{ 'torch' if sel.kind == 'nn' else 'scikit-learn' }}{% if not sel.can_train %}, not installed here{% endif %}) or run <code>python manage.py inplay-backtest</code>.</p></div>
+{% endif %}
+{% endblock %}

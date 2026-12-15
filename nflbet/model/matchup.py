@@ -45,11 +45,12 @@ FIRST_SEASON, FIRST_TEST = 2011, 2014
 ALPHAS = (1.0, 10.0, 30.0, 100.0, 300.0, 1000.0)
 
 SPREAD_FEATS = ("hfa", "pass", "rush", "sack", "to", "qb", "lost_off", "lost_def", "rest")
-TOTAL_FEATS = ("pass", "rush", "sack", "to", "pace", "qb", "lost_off", "lost_def")
+TOTAL_FEATS = ("pass", "rush", "sack", "to", "pace", "qb", "lost_off", "lost_def", "wind", "precip", "cold")
 FEAT_NAMES = {"hfa": "home field", "pass": "pass matchup (EPA/dropback)", "rush": "rush matchup (EPA/carry)",
               "sack": "sack matchup (rate)", "to": "turnover matchup (per play)", "qb": "starting QB vs usual",
               "lost_off": "skill players out (EPA/game)", "lost_def": "defenders out (sacks+INT/game)",
-              "rest": "rest days", "pace": "pace (plays/game)"}
+              "rest": "rest days", "pace": "pace (plays/game)", "wind": "wind (per 10 mph)",
+              "precip": "rain / snow (per 0.25 in)", "cold": "cold (per 20 F below 40)"}
 
 
 # ---------------------------------------------------------------- unit ratings
@@ -205,8 +206,12 @@ class Matchup:
         rest = (g.get("home_rest") or 7) - (g.get("away_rest") or 7)
         spread = {"hfa": 0.0 if g.get("location") == "Neutral" else 1.0, **{k: hm[k] - am[k] for k in hm},
                   "qb": adj_h - adj_a, "lost_off": loh - loa, "lost_def": ldh - lda, "rest": max(min(rest, 7), -7)}
+        from . import wx
+        dome, temp, wind, precip = wx.raw(g, wx.live_row(g.get("espn")) if g.get("result") is None else None)
         total = {**{k: hm[k] + am[k] for k in hm}, "pace": h["pace"] + a["pace"], "qb": adj_h + adj_a,
-                 "lost_off": loh + loa, "lost_def": ldh + lda}
+                 "lost_off": loh + loa, "lost_def": ldh + lda, "wind": 0.0 if dome else (wind or 0) / 10,
+                 "precip": 0.0 if dome else min((precip or 0) / 0.25, 2.0),
+                 "cold": 0.0 if dome else max(0.0, (40 - (temp if temp is not None else 60)) / 20)}
         return {"spread": spread, "total": total,
                 "detail": {"home": h, "away": a, "qb_home": adj_h, "qb_away": adj_a,
                            "lost_home": (loh, ldh), "lost_away": (loa, lda)}}

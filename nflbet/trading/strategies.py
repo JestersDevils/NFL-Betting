@@ -26,6 +26,11 @@ Research behind each one (see README -> Strategies):
   lstm         The Trading_Strategies stacked-LSTM network trained on NFL team / player game sequences
                (model/lstm.py) predicts the miss against the spread and total; entered a set number of minutes
                before kickoff and held to settlement; an execute flag lets it only list trades.
+  inplay       In-game networks (model/inplay.py): play-by-play state network + Monte Carlo of the rest of the game,
+               a meta network over the live price and the other strategies' calls; opens, closes and reverses
+               moneyline / spread / total positions during the game with Monte-Carlo-chosen thresholds.
+  inplay_gbt / inplay_rf / inplay_tree   The same in-game loop with gradient boosted trees, a random forest or
+               one regression tree in place of the meta network (model/trees.py).
   combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
                calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
                each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
@@ -287,6 +292,58 @@ STRATEGIES["lstm"] = {
     },
 }
 
+STRATEGIES["inplay"] = {
+    "name": "In-game neural network (moneyline, spread, total)",
+    "cite": "nflverse play-by-play; Kalshi one-minute prices; Monte Carlo policy search (model/inplay.py)",
+    "summary": "Trades only once a game has started, on three contracts per game: the home team to win, the "
+               "spread strike nearest the pregame line and the total strike nearest the pregame total. A state "
+               "network trained on every snap since 2012 (score, clock, possession, down, distance, field position, "
+               "timeouts, pregame lines) predicts the points each team still scores, and a Monte Carlo simulation "
+               "of the rest of the game turns that into each contract's chance. A meta network reviews that with "
+               "the live Kalshi price and its recent move and the other strategies' pregame calls (LSTM, personnel "
+               "matchup, sportsbook line, the price at kickoff). Every 15 s it decides, for each contract: open, "
+               "hold, close (sell when that beats holding) or reverse (close and buy the other side). The thresholds "
+               "come from a Monte Carlo search over the ways to run it on the 2025 season and are backtested on "
+               "2026: In-game tab. Execute 0 shows the decisions without placing orders.",
+    "order": "take", "default_on": True,
+    "params": {
+        "execute": dict(d=0, lo=0, hi=1, step=1, label="Execute trades (1) or only show them (0)",
+                        help="1 also needs auto-trading on (Live trading page); the engine's stake and limits apply"),
+        "use_mc": dict(d=1, lo=0, hi=1, step=1, label="Use the Monte Carlo choice (1) or the values below (0)"),
+        "enter_edge": dict(d=0.06, lo=0.0, hi=0.5, step=0.005, label="Open: min edge after fees"),
+        "close_edge": dict(d=0.02, lo=0.0, hi=0.5, step=0.005, label="Close: selling must beat holding by"),
+        "reverse_edge": dict(d=0.08, lo=0.0, hi=0.5, step=0.005, label="Reverse: min edge on the other side"),
+        "allow_close": dict(d=1, lo=0, hi=1, step=1, label="Allow closing early (1 = yes)"),
+        "allow_reverse": dict(d=1, lo=0, hi=1, step=1, label="Allow reversing (1 = yes)"),
+        "cooldown_min": dict(d=3, lo=0, hi=30, step=1, label="Minutes between actions on a contract"),
+        "max_actions": dict(d=3, lo=1, hi=10, step=1, label="Max opens / reversals per contract per game"),
+        "min_left_open_min": dict(d=5, lo=0, hi=60, step=1, label="No new positions with less than (game minutes)"),
+        "max_spread": dict(d=0.06, lo=0.01, hi=0.5, step=0.01, label="Skip quotes with bid/ask wider than"),
+        "stake_mult": dict(d=1.0, lo=0, hi=5, step=0.1, label="Stake multiplier",
+                           help="x the global stake per trade on the Live trading page"),
+    },
+}
+
+for _sid, _name, _how in (
+        ("inplay_gbt", "In-game gradient boosted trees (moneyline, spread, total)",
+         "Gradient boosted trees (300-odd shallow trees, each fixing the last ones' errors)"),
+        ("inplay_rf", "In-game random forest (moneyline, spread, total)",
+         "A random forest (150 deep trees on random halves of the data, averaged)"),
+        ("inplay_tree", "In-game decision tree regression (moneyline, spread, total)",
+         "One regression tree (a readable set of if/then splits)")):
+    STRATEGIES[_sid] = {
+        "name": _name,
+        "cite": "Same inputs, prices and execution as the in-game neural network; scikit-learn trees (model/trees.py)",
+        "summary": f"{_how} in place of the in-game meta network: the same state network and Monte Carlo of the rest "
+                   "of the game, the same live Kalshi price, price move, time left and other strategies' pregame "
+                   "calls as inputs, the same contracts (moneyline, spread, total) and the same open / hold / close / "
+                   "reverse loop every 15 s after kickoff. Its own thresholds come from its own Monte Carlo search "
+                   "on 2025 and it is backtested on 2026: In-game tab. Execute 0 shows the decisions only.",
+        "order": "take", "default_on": True,
+        "params": {k: dict(v) for k, v in STRATEGIES["inplay"]["params"].items()},
+    }
+INPLAY_IDS = ("inplay", "inplay_gbt", "inplay_rf", "inplay_tree")
+
 STRATEGIES["combo"] = {
     "name": "Combined signals",
     "cite": "Model + Ng et al. (books, flow) + Polymarket + calibrated Kalshi",
@@ -319,6 +376,18 @@ OVERLAYS = ("Diercks, Katz & Wright (2026): spread/volume filters; Dai, Jia & Yu
             "settlement; Moshrefi (2026): single-game contracts only; Prediction Arena (2026): drawdown stop.")
 
 
+# every strategy can be limited to some bet types (Live trading page buttons, Tuning page)
+KIND_LABELS = {"game": "Moneyline", "spread": "Spread", "total": "Over / under"}
+for _spec in STRATEGIES.values():
+    for _k, _lab in KIND_LABELS.items():
+        _spec["params"].setdefault(f"kind_{_k}", dict(d=1, lo=0, hi=1, step=1, label=f"Trade {_lab.lower()} contracts (1 = yes)",
+                                                       help="Off: this strategy opens no new positions of this type"))
+
+
+def kind_on(cfg, kind):
+    return bool(cfg.get(f"kind_{kind}", 1)) if kind in KIND_LABELS else True
+
+
 # ------------------------------------------------------------------ settings
 def settings():
     saved = db.get_meta("strategy_settings") or {}
@@ -343,11 +412,25 @@ def save(sid, form):
             continue
         v = min(max(float(raw), p["lo"]), p["hi"])
         cur[k] = int(round(v)) if float(p["step"]).is_integer() and float(p["d"]).is_integer() else v
-    cur["max_price"] = max(cur["max_price"], cur["min_price"])
+    if "max_price" in cur and "min_price" in cur:
+        cur["max_price"] = max(cur["max_price"], cur["min_price"])
     cur["enabled"] = bool(form.get("enabled"))
     saved[sid] = cur
     db.set_meta("strategy_settings", saved)
     return cur
+
+
+def set_enabled(sid, on, key="enabled"):
+    """Turn one strategy (key "enabled") or one of its bet types (kind_game / kind_spread / kind_total) on or off,
+    keeping its other settings."""
+    if sid not in STRATEGIES:
+        raise ValueError("unknown strategy")
+    if key not in ("enabled",) + tuple(f"kind_{k}" for k in KIND_LABELS):
+        raise ValueError("unknown switch")
+    saved = db.get_meta("strategy_settings") or {}
+    saved[sid] = {**settings()[sid], key: bool(on) if key == "enabled" else int(bool(on))}
+    db.set_meta("strategy_settings", saved)
+    return saved[sid]
 
 
 def reset(sid):
@@ -808,6 +891,8 @@ def run_lstm(cfg, env):
 
 def hold_to_settle(sid):
     """Strategies whose positions skip the global take-profit / stop-loss."""
+    if sid in INPLAY_IDS:     # the in-game loops close and reverse their own positions
+        return True
     return sid in ("matchup", "lstm") and bool(settings()[sid].get("hold_to_settle", 1))
 
 

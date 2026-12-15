@@ -23,7 +23,7 @@ function exitEditor(x, key) {
     return `<select data-leg="${leg}_type">${opts.map(([v, l]) => `<option value="${v}" ${v === t ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input data-leg="${leg}_value" type="number" step="0.5" min="0" style="width:80px" value="${r[2] === "global" ? "" : (r[1] ?? "")}">`;
   };
-  return `<tr class="entry-detail"><td colspan="12"><div class="small exit-edit" data-key="${esc(key)}" style="display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:4px 0 8px">
+  return `<tr class="entry-detail"><td colspan="13"><div class="small exit-edit" data-key="${esc(key)}" style="display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:4px 0 8px">
     <label>Take profit ${sel("tp", e.tp)}</label><label>Stop loss ${sel("sl", e.sl)}</label>
     <button class="small" data-exitsave="${esc(key)}">Save for this position</button>
     <span class="muted">Trade return if closed now: ${e.pct != null ? `<b>${e.pct >= 0 ? "+" : "−"}${Math.abs(e.pct).toFixed(1)}%</b> (${money(e.basis)} paid incl. fees → ${money(e.proceeds)} selling all ${Number(x.count).toFixed(0)} at the ${cents(e.mark)} bid, after the exit fee)` : "no bid to sell into"}. Enter both levels as positive percentages; "Use global" follows the rule in Limits.</span>
@@ -74,7 +74,7 @@ function render(st) {
   $("t-open-note").textContent = p.positions.length ? `on ${money(paid)} paid incl. fees · expected ${smoney(expTot)}` : "no open positions";
 
   // positions, with what was expected when each was opened
-  let h = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th>
+  let h = `<tr><th>Contract</th><th title="The strategy that opened the position">Strategy</th><th>Side</th><th class="num">Qty</th>
     <th class="num" title="Cost basis of the contracts held now (all contracts, not per contract)">Cost</th>
     <th class="num" title="Whole position at the last traded price: the price Kalshi uses for portfolio value. Below: the bid, what selling now would get">Value</th>
     <th title="Expected at entry: the strategy's win probability for the side bought, the average price paid and expected profit per $1">Expected at entry</th>
@@ -86,7 +86,8 @@ function render(st) {
   for (const x of p.positions) {
     const e = x.entry, key = x.ticker + "|" + x.side, open = openPos.has(key);
     const drift = (e && x.model_p != null) ? x.model_p - e.p : null;
-    h += `<tr><td>${x.game_id ? `<a class="game-link" data-game="${esc(x.game_id)}">${esc(x.description || x.ticker)}</a>` : esc(x.description || x.ticker)}<br><span class="muted small">${esc(x.ticker)}</span></td><td>${x.side}</td>
+    h += `<tr><td>${x.game_id ? `<a class="game-link" data-game="${esc(x.game_id)}">${esc(x.description || x.ticker)}</a>` : esc(x.description || x.ticker)}<br><span class="muted small">${esc(x.ticker)}</span></td>
+      <td class="small">${esc(SNAME[x.strategy] || x.strategy || (e && e.strategies.length ? e.strategies.map(k => SNAME[k] || k).join(", ") : "–"))}</td><td>${x.side}</td>
       <td class="num">${Number(x.count).toFixed(0)}</td><td class="num">${money(x.cost)}</td>
       <td class="num">${money(x.value)}<br><span class="small muted">${x.value_px != null ? "@ " + cents(x.value_px) : ""}${x.mark != null ? " · bid " + cents(x.mark) : ""}</span></td>
       <td class="small">${e ? `p <b>${pct(e.p)}</b> @ ${cents(e.price)} · EV <span class="${cls(e.ev)}">${e.ev != null ? (e.ev >= 0 ? "+" : "") + (e.ev * 100).toFixed(1) + "%" : "–"}</span><br>
@@ -101,7 +102,7 @@ function render(st) {
     if (openExit.has(key)) h += exitEditor(x, key);
     if (e && open) {
       const names = Object.keys(st.signal_names).filter(k => e.signals[k] != null || (x.signals_now || {})[k] != null);
-      h += `<tr class="entry-detail"><td colspan="12"><div class="small" style="padding:4px 0 8px">
+      h += `<tr class="entry-detail"><td colspan="13"><div class="small" style="padding:4px 0 8px">
         <div><b>Reason at entry:</b> ${esc(e.why || "–")}</div>
         <div class="muted">${e.orders} fill${e.orders > 1 ? "s" : ""} · ${Number(e.count).toFixed(0)} contracts · avg ${cents(e.price)} · edge ${(e.edge * 100).toFixed(1)}¢/contract after fees${e.mid != null ? ` · Kalshi YES mid then ${cents(e.mid)}` : ""}</div>
         ${names.length ? `<table style="margin-top:6px; width:auto"><tr><th>Signal (side held)</th><th class="num">At entry</th><th class="num">Now</th><th class="num">Change</th></tr>` +
@@ -113,10 +114,10 @@ function render(st) {
       </div></td></tr>`;
     }
   }
-  if (!p.positions.length) h += `<tr><td colspan="12" class="muted">No open positions.</td></tr>`;
+  if (!p.positions.length) h += `<tr><td colspan="13" class="muted">No open positions.</td></tr>`;
   else if (p.totals) {
     const T = p.totals;
-    h += `<tr class="totals"><td colspan="3"><b>All open positions</b></td><td class="num"><b>${money(T.cost)}</b></td><td class="num"><b>${money(T.value)}</b></td>
+    h += `<tr class="totals"><td colspan="4"><b>All open positions</b></td><td class="num"><b>${money(T.cost)}</b></td><td class="num"><b>${money(T.value)}</b></td>
       <td colspan="2"></td><td class="num ${cls(expTot)}"><b>${smoney(expTot)}</b></td><td class="num ${cls(T.pnl)}"><b>${smoney(T.pnl)}</b></td>
       <td class="num ${cls(T.total_pnl)}"><b>${smoney(T.total_pnl)}</b><br><span class="small muted">${T.realized ? "realised " + smoney(T.realized) + " · " : ""}fees ${money(T.fees)}</span></td><td colspan="2"></td></tr>`;
   }
@@ -132,11 +133,13 @@ function render(st) {
       <td><button class="secondary small" data-cancel="${esc(o.order_id)}" data-ticker="${esc(o.ticker)}">Cancel</button></td></tr>`).join("");
 
   // strategies summary
-  $("strat-table").innerHTML = `<tr><th>Strategy</th><th>Status</th><th class="num">Candidates now</th><th class="num">Tradeable</th><th class="num">Orders</th><th class="num">Filled</th><th class="num" title="Closing-line value: Kalshi mid at kickoff minus price paid, average per contract">CLV vs Kalshi close</th><th class="num" title="Sportsbook probability at kickoff minus price paid">CLV vs books</th><th class="num">Beat close</th>` +
+  $("strat-table").innerHTML = `<tr><th>Strategy</th><th title="Strategy on/off, then the bet types it may open: moneyline, spread, over/under">On · bet types</th><th class="num">Candidates now</th><th class="num">Tradeable</th><th class="num">Orders</th><th class="num">Filled</th><th class="num" title="Closing-line value: Kalshi mid at kickoff minus price paid, average per contract">CLV vs Kalshi close</th><th class="num" title="Sportsbook probability at kickoff minus price paid">CLV vs books</th><th class="num">Beat close</th>` +
     (s.mode === "paper" ? `<th class="num">Open</th><th class="num">Closed</th><th class="num">P&L</th><th class="num">ROI</th>` : "") + `</tr>` +
     st.strategies.map(x => { const k = st.strategy_stats[x.id] || {}; const c = st.opportunities.filter(o => o.strategy === x.id);
       const e = st.strategy_errors[x.id];
-      return `<tr><td><a href="/trading/strategies#s=${x.id}">${esc(x.name)}</a></td><td>${x.enabled ? '<span class="badge good">on</span>' : '<span class="badge neutral">off</span>'}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
+      return `<tr><td><a href="/trading/strategies#s=${x.id}">${esc(x.name)}</a></td><td style="white-space:nowrap"><button class="small ${x.enabled ? "" : "secondary"}" data-strat="${esc(x.id)}" data-key="enabled" data-on="${x.enabled ? 0 : 1}" title="Turn this strategy ${x.enabled ? "off" : "on"}">${x.enabled ? "ON" : "OFF"}</button>
+          ${[["game", "ML"], ["spread", "Spread"], ["total", "O/U"]].map(([k, lab]) => { const on = !x.kinds || x.kinds[k] !== false;
+            return `<button class="small ${on ? "" : "secondary"}" style="opacity:${x.enabled ? 1 : 0.6}" data-strat="${esc(x.id)}" data-key="kind_${k}" data-on="${on ? 0 : 1}" title="${on ? "Stop" : "Allow"} ${lab === "ML" ? "moneyline" : lab === "O/U" ? "over/under" : "spread"} bets for this strategy">${lab} ${on ? "on" : "off"}</button>`; }).join(" ")}${e ? ` <span class="badge bad" title="${esc(e)}">error</span>` : ""}</td>
         <td class="num">${x.enabled ? c.length : "–"}</td><td class="num">${x.enabled ? c.filter(o => o.ok).length : "–"}</td>
         <td class="num">${k.orders ?? 0}</td><td class="num">${k.filled ?? 0}</td>
         <td class="num ${cls(k.clv)}">${k.clv_n ? (k.clv * 100).toFixed(1) + "¢" : "–"}</td><td class="num ${cls(k.clv_book)}">${k.clv_book != null ? (k.clv_book * 100).toFixed(1) + "¢" : "–"}</td>
@@ -276,6 +279,9 @@ document.addEventListener("click", async ev => {
   } else if (t.id === "kill-btn") {
     const r = await post("/trading/kill");
     if (!r.ok) alert("Kill switch error: " + r.error); else if (r.cancelled) alert(`Cancelled ${r.cancelled} resting orders.`);
+  } else if (t.dataset.strat) {
+    const r = await post("/trading/strategy-enabled", { sid: t.dataset.strat, key: t.dataset.key || "enabled", on: t.dataset.on });
+    if (!r.ok) { alert("Not changed: " + r.error); return; }
   } else if (t.id === "resume-btn") {
     await post("/trading/resume");
   } else if (t.id === "fold-all" || t.id === "unfold-all") {

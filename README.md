@@ -164,6 +164,8 @@ On the **Live trading** screen:
 
 - **Expected value: every contract**: each Kalshi price with its model probability, edge and EV. Click any column to sort (EV high → low by default), and filter by game or market.
 - **Click a game** to chart it: the model's P(home margin > x) and P(total > x) curves plotted against every Kalshi contract's mid price. Dots below the line are cheap YES; dots above are cheap NO. The link `/trading#game=<id>` opens a game directly.
+- **Strategies**: every strategy with an **ON / OFF** button and **ML / Spread / O/U** buttons that limit it to some bet types (the same switches are on the Tuning page as "Trade … contracts"), plus its candidates now, orders, fills and CLV. A bet type switched off stops new positions of that type for that strategy; positions already open are still managed and closed. The global bet types in Limits still apply to every strategy.
+- **Open positions** and **Closed trades** each have a **Strategy** column: the strategy whose order opened the position.
 - **Close all positions**: turns auto-trading off, cancels resting orders, and exits every position. In demo/live this uses reduce-only immediate-or-cancel orders, accepting at most `close_slippage` (default 5¢) worse than the best bid/ask, and reports anything that couldn't fill. Each position also has its own **Close** button.
 
 Taking strategies send immediate-or-cancel limit orders at the displayed price, through Kalshi's V2 order endpoint. The maker strategy sends good-till-cancelled limit orders that never cross the spread. The app cancels them on time-out, re-pricing, the kill switch, close-all, and the kickoff cutoff. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
@@ -239,6 +241,47 @@ Backtest (December 2026): trained on 2003 to Oct 2022, stopping point picked on 
 | Same, 2 h before kickoff | -2.9% ± 7.4% | |
 
 It shows no edge over the line, so Execute stays at 0 unless you choose otherwise.
+
+### Weather in every model
+
+All models use the same weather source, Open-Meteo, at the home stadium, averaged from 30 minutes before kickoff to 3 hours after (`nflbet/model/wx.py`):
+
+- **Training data**: Open-Meteo's historical archive for every outdoor game since 2003 (table `weather_hist`; 4,694 games). It is topped up once a day as games finish. nflverse's own readings stop for many recent games and have no precipitation. The archive agrees with them where both exist (temperature correlation 0.97, wind 0.67).
+- **Before kickoff**: the forecast, refreshed on every app refresh (hourly, so at least daily) until the game starts.
+- **During the game**: the forecast for the rest of the game from now, refreshed every 5 minutes (`WEATHER_LIVE_MINUTES`) for outdoor games in progress.
+- Domes and closed roofs count as indoor: no wind, no rain, 70°F.
+
+How each model uses it:
+
+- **Main model**: the tuned adjustments to the expected total (Tuning page: wind, rain or snow, cold), as before.
+- **Personnel matchup**: wind, precipitation and cold are inputs to its totals regression. Fitted through 2025, it takes 2.2 points off the total per 10 mph of wind and 3 points per quarter-inch of rain or snow, beyond what the closing line already priced.
+- **LSTM**: temperature, wind, precipitation and snow join the game's static inputs (dome was already one).
+- **In-game models**: the state network gets the five weather inputs, plus wind and rain scaled by the time left, because weather matters less as the game runs out. The four models that review the other strategies get the same five inputs.
+
+In the data, closing totals run high in still air and low in wind and rain: games with 16+ mph of wind finished 1.3 points under the line, and games with more than 0.1 inch of rain 3.0 under. Training uses the weather that actually happened, but before kickoff only a forecast is known, so live predictions will lean on weather a little less reliably than the training suggests.
+
+### In-game models (moneyline, spread, total after kickoff)
+
+`nflbet/model/inplay.py` and `nflbet/model/trees.py`, four strategies: `inplay` (neural network), `inplay_gbt` (gradient boosted trees), `inplay_rf` (random forest) and `inplay_tree` (one regression tree). All four are on with Execute 0, so they show their decisions without placing orders. They trade only after kickoff, and only three contracts per game: the home team to win, the spread strike nearest the pregame line (favourite side), and the total strike nearest the pregame total.
+
+1. **State network.** An MLP trained on every nflverse play since 2012 (score, clock, possession, down, distance, field position, timeouts, the pregame spread and total) predicts the points each team still scores: a mean, spread and correlation. A Monte Carlo simulation of the rest of the game (4,000 draws, whole points) turns that into each contract's chance of paying.
+2. **The model that reviews the other strategies.** For each contract at each moment, it takes 14 inputs: the simulated chance, the live Kalshi mid and its 5-minute move, the bid/ask spread, the time left, the LSTM's and the personnel matchup's pregame calls, the sportsbook line's probability and the Kalshi price at kickoff. It outputs the chance the contract pays. The four strategies differ only in this model: an MLP, gradient boosted trees, a random forest or one regression tree. Each is trained on the 2025 season minute by minute at real Kalshi prices (one-minute candlesticks), with the last 20% of 2025 games choosing the epoch, the number of trees or the depth.
+3. **Policy.** Every 15 seconds (`INPLAY_SECONDS`) each strategy decides, per contract: open (buy YES or NO when the edge after fees clears a threshold), hold, close (sell when that beats holding) or reverse (close and buy the other side). Each model's thresholds come from its own Monte Carlo search. Random settings and six ways to run it (full, no reversing, hold to settlement, moneyline only, spread only, total only) are scored on bootstrap resamples of the 2025 games, and the setting with the best 10th-percentile profit per game wins. The search uses out-of-fold predictions: each 2025 game is scored by a copy of the model trained on the other four-fifths of the season, so the thresholds aren't tuned to a model that has already seen those games (the first version did that, and its 2025 profits didn't hold up in 2026). It is then backtested on the 2026 season, which none of the models saw.
+
+Orders go through the engine's normal path (stake, per-game and total limits, daily loss limit, kill switch) and need auto-trading on, the strategy on and Execute 1. While one strategy holds a contract, the others leave it alone. Positions skip the global take-profit / stop-loss because each loop manages its own exits.
+
+Backtest (December 2026), trained and tuned on 2025 (284 games), tested on 2026 (194 games), one contract per position, after Kalshi fees:
+
+| Model | Brier, last 20% of 2025 (Kalshi mid 0.1665; simulation alone 0.1661) | Option chosen on 2025 | 2026 P&L | Per game, 5–95% |
+|---|---|---|---|---|
+| Neural network | 0.1669 | totals only | −$1.78 on $19 | −0.03 to +0.01 |
+| Gradient boosted trees | 0.1714 | totals only | −$0.19 on $82 | −0.04 to +0.04 |
+| Random forest | 0.1689 | totals only | +$3.28 on $45 | −0.01 to +0.05 |
+| Decision tree | 0.1684 | totals only | +$0.14 on $66 | −0.03 to +0.03 |
+
+Every interval includes zero: no model has shown an edge over Kalshi's in-game prices, so Execute stays 0. Weather made the state simulation as accurate as the Kalshi mid; without weather it was worse (0.1689), and all four chose different options.
+
+The **In-game** tab shows the four models side by side, the live games with each model's probability and decision, and for the model you pick, every option's 2026 result and a week-by-week backtest with each game's trades. **Refresh** re-runs the live step now. **Re-run backtest** downloads any new in-game prices and retrains the models, then redoes the searches and the backtest. It needs `requirements-train.txt`: torch for the network, scikit-learn for the trees. The same run from the command line is `python manage.py inplay-backtest [inplay inplay_gbt inplay_rf inplay_tree]`. The app itself runs all of them in numpy from `nflbet/model/weights/inplay_*.npz`.
 
 ### Combined signals
 

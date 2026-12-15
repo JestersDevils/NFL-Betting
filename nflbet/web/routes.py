@@ -513,7 +513,94 @@ def lstm_page():
     w = lstm.weights()
     return render_template("lstm.html", upcoming=upcoming, weeks=weeks, totals=totals, by_kind=by_kind,
                            bt_ts=bt.get("ts"), model=(w or {}).get("meta") or {}, last_train=db.get_meta("lstm_last_train"),
-                           pred_ts=(db.get_meta("lstm_predictions") or {}).get("ts"), torch=lstm.torch_available())
+                           pred_ts=(db.get_meta("lstm_predictions") or {}).get("ts"), torch=lstm.torch_available(),
+                           rerun=db.get_meta("lstm_rerun") or {})
+
+
+def _background(key, label, fn):
+    """Run a long job (training, backtests) in a thread; its progress is kept in meta `key` for the page."""
+    cur = db.get_meta(key) or {}
+    if cur.get("state") == "running":
+        flash(f"{label} is already running (started {cur.get('started', '')}).")
+        return
+
+    def go():
+        db.set_meta(key, {"state": "running", "started": db.utcnow(), "msg": f"{label} started"})
+        lines = []
+
+        def logf(msg):
+            lines.append(str(msg))
+            db.set_meta(key, {"state": "running", "started": db.get_meta(key).get("started"), "msg": str(msg)[:300]})
+        try:
+            fn(logf)
+            db.set_meta(key, {"state": "done", "ts": db.utcnow(), "msg": (lines[-1] if lines else "done")[:300]})
+        except Exception as e:  # noqa: BLE001
+            db.set_meta(key, {"state": "error", "ts": db.utcnow(), "msg": f"{type(e).__name__}: {e}"[:300]})
+    threading.Thread(target=go, daemon=True, name=key).start()
+    flash(f"{label} started; this page shows its progress.")
+
+
+@bp.route("/lstm/rerun", methods=["POST"])
+def lstm_rerun():
+    """Re-run the LSTM now: add any new finished week to the weekly backtest, then retrain the live model."""
+    from ..model import lstm
+    if not lstm.torch_available():
+        flash("The LSTM can't be retrained here: torch is not installed (pip install -r requirements-train.txt).")
+        return redirect(url_for("main.lstm_page"))
+
+    def job(logf):
+        lstm.backtest_weeks(log=logf)
+        lstm.train(log=logf)
+    _background("lstm_rerun", "LSTM rerun (weekly backtest + retrain)", job)
+    return redirect(url_for("main.lstm_page"))
+
+
+@bp.route("/inplay")
+def inplay_page():
+    from ..model import inplay
+    from ..trading import strategies
+    allcfg = strategies.settings()
+    models = []
+    for sid, m in inplay.MODELS.items():
+        bt = db.get_meta(inplay.mkey(sid, "backtest"))
+        chosen = next((o for o in (bt or {}).get("options", []) if o["option"] == bt["chosen"]), None) if bt else None
+        models.append({"id": sid, **{k: v for k, v in m.items() if k != "file"}, "cfg": allcfg[sid],
+                       "policy": inplay.policy(allcfg[sid], sid), "trained": bool(inplay.current(m["file"])),
+                       "can_train": inplay.can_train(sid), "bt": bt, "chosen": chosen})
+    sel = request.args.get("m") if request.args.get("m") in inplay.MODELS else "inplay"
+    return render_template("inplay.html", live=db.get_meta("inplay_live") or {}, models=models,
+                           sel=next(m for m in models if m["id"] == sel),
+                           status=db.get_meta("inplay_rerun") or {}, state_trained=bool(inplay.current(inplay.STATE_W)),
+                           can_rerun=any(m["can_train"] for m in models),
+                           auto=__import__("nflbet.trading.engine", fromlist=["x"]).ENGINE.settings()["auto"])
+
+
+@bp.route("/inplay/refresh", methods=["POST"])
+def inplay_refresh():
+    """Re-read the live games, re-run the simulations and decisions now."""
+    from ..model import inplay
+    try:
+        flash(f"In-game refresh: {inplay.live_step()}.")
+    except Exception as e:  # noqa: BLE001
+        flash(f"In-game refresh failed: {type(e).__name__}: {e}")
+    return redirect(url_for("main.inplay_page"))
+
+
+@bp.route("/inplay/rerun", methods=["POST"])
+def inplay_rerun():
+    """Download any new in-game prices, retrain, redo the Monte Carlo policy search and the 2026 backtest."""
+    from ..model import inplay, lstm
+    if not any(inplay.can_train(m) for m in inplay.MODELS) or (inplay.current(inplay.STATE_W) is None and not lstm.torch_available()):
+        flash("The in-game models can't be retrained here: install requirements-train.txt (torch, scikit-learn).")
+        return redirect(url_for("main.inplay_page"))
+
+    def job(logf):
+        inplay.collect_ticks(log_fn=logf)
+        if inplay.current(inplay.STATE_W) is None:
+            inplay.train_state(2025, log_fn=logf)
+        inplay.run_backtest(log_fn=logf)
+    _background("inplay_rerun", "In-game rerun (prices, network and trees, Monte Carlo, backtest)", job)
+    return redirect(url_for("main.inplay_page"))
 
 
 @bp.route("/news")

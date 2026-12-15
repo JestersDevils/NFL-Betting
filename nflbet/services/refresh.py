@@ -317,6 +317,45 @@ def pull_weather():
     return f"{n} outdoor forecasts"
 
 
+def pull_weather_live():
+    """Scheduler job (every WEATHER_LIVE_MINUTES): for outdoor games in progress, the forecast for the rest of the
+    game from now (Open-Meteo, now - 30 min to + 3 h), written over the pregame forecast. The in-game models read
+    it on their next pass; finished games get archive readings once the archive has them (wx.fill_history)."""
+    now = datetime.now(timezone.utc)
+    games = db.query("SELECT * FROM games WHERE kickoff<=? AND kickoff>=? AND status!='post'",
+                     ((now + timedelta(minutes=5)).isoformat(), (now - timedelta(hours=5)).isoformat()))
+    n = 0
+    for g in games:
+        t = TEAMS.get(g["home"])
+        if not t or g["indoor"] or g["neutral"] or t["roof"] == "dome":
+            continue
+        try:
+            w = weather.forecast(t["lat"], t["lon"], now.isoformat())
+        except Exception as e:  # noqa: BLE001
+            log.warning("live weather %s: %s", g["id"], e)
+            continue
+        if not w:
+            continue
+        n += 1
+        db.execute("INSERT OR REPLACE INTO weather(game_id, fetched_at, source, temp_f, wind_mph, gust_mph, "
+                   "precip_prob, precip_in, description) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (g["id"], db.utcnow(), "Open-Meteo (in-game)", w["temp_f"], w["wind_mph"], w["gust_mph"],
+                    w["precip_prob"], w["precip_in"], w["description"]))
+    return f"{n} in-game forecasts"
+
+
+def fill_weather_history():
+    """Once a day: archive weather for games finished since the last run (model training data)."""
+    from ..model import wx
+    from . import context
+    day = datetime.now(timezone.utc).date().isoformat()
+    if db.get_meta("wx_hist_day") == day:
+        return "already done today"
+    n = wx.fill_history(context.get()["games"], log_fn=log.info)
+    db.set_meta("wx_hist_day", day)
+    return f"{n} games added"
+
+
 # ------------------------------------------------------------------ experts
 def _save_picks(picks, games_by_pair):
     now, n = db.utcnow(), 0
@@ -518,4 +557,16 @@ def retrain_lstm():
     week and retrain the live LSTM on every game played. Its predictions are re-run every engine scan (every
     minute) with the current lines and the insiders' latest injury statuses."""
     from ..model import lstm
+    _step("Weather archive (finished games)", fill_weather_history)
     _step("LSTM daily retrain", lstm.daily)
+
+
+def inplay_step():
+    """Scheduler job (every INPLAY_SECONDS): the in-game strategy's pass over games in progress."""
+    from ..model import inplay
+    try:
+        inplay.live_step()
+    except Exception as e:  # noqa: BLE001
+        log.warning("in-game step failed: %s", e)
+        db.set_meta("inplay_live", {**(db.get_meta("inplay_live") or {}), "error": f"{type(e).__name__}: {e}",
+                                    "ts": db.utcnow()})

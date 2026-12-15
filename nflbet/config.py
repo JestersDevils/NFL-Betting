@@ -48,6 +48,8 @@ class Config:
     KALSHI_ALLOW_LIVE = os.getenv("KALSHI_ALLOW_LIVE", "0") == "1"
     KALSHI_TAKER_FEE_RATE = float(os.getenv("KALSHI_TAKER_FEE_RATE", "0.07"))
     TRADING_INTERVAL_SECONDS = _int("TRADING_INTERVAL_SECONDS", 60)
+    INPLAY_SECONDS = _int("INPLAY_SECONDS", 15)       # in-game strategy loop during games
+    WEATHER_LIVE_MINUTES = _int("WEATHER_LIVE_MINUTES", 5)   # rest-of-game forecast for outdoor games in progress
     KALSHI_FEED_SECONDS = float(os.getenv("KALSHI_FEED_SECONDS", "2"))   # Kalshi feed: polling fallback interval
     KALSHI_WS_URL = os.getenv("KALSHI_WS_URL", "").strip()   # override the feed websocket (default: by trading mode)
     X_BEARER_TOKEN = os.getenv("X_BEARER_TOKEN", "").strip()       # X API v2 (optional; X bills reads)

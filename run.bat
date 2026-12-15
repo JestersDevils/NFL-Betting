@@ -19,8 +19,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo Installing / updating requirements...
 ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt
-REM torch: only for the LSTM daily retrain; the app runs without it
-".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements-train.txt || echo torch not installed: the LSTM keeps its shipped weights
+REM torch / scikit-learn: only for retraining the LSTM and the in-game models; the app runs without them
+".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements-train.txt || ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check scikit-learn || echo training libraries not installed: the models keep their shipped weights
 if errorlevel 1 (
     echo Package install failed.
     pause

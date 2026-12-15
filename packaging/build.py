@@ -48,7 +48,7 @@ def build():
         args += ["--add-data", f"{ROOT / src}{SEP}{dst}"]
     args += ["--collect-submodules", "nflbet", "--collect-submodules", "apscheduler", "--copy-metadata", "apscheduler",
              "--collect-data", "tzdata", "--collect-data", "certifi", "--exclude-module", "tkinter",
-             "--exclude-module", "torch"]   # torch is only for training the LSTM; the app runs it in numpy
+             "--exclude-module", "torch", "--exclude-module", "sklearn"]   # training only; the app runs the models in numpy
     if sys.platform == "darwin":
         args += ["--osx-bundle-identifier", "com.nfllineslab.app"]
     args.append(str(ROOT / "app_main.py"))

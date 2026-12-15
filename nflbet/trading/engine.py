@@ -469,6 +469,14 @@ class Engine:
         g = self.games.get(gid)
         return datetime.fromisoformat(g["kickoff"].replace("Z", "+00:00")) if g else None
 
+    def _kind_on(self, sid, kind):
+        """Per-strategy bet-type switch (settings re-read at most every 2 s)."""
+        now = time.time()
+        if now - getattr(self, "_scfg_t", 0) > 2:
+            self._scfg, self._scfg_t = strategies.settings(), now
+        cfg = self._scfg.get(sid)
+        return True if cfg is None else strategies.kind_on(cfg, kind)
+
     def check(self, o, s, port, pending_game=None, manual=False):
         """Return (ok, reason, count, cost). pending_game carries this cycle's not-yet-visible orders and,
         under "_resting", the resting maker orders (they reserve exposure until filled or cancelled)."""
@@ -482,6 +490,8 @@ class Engine:
             return False, "portfolio unavailable", 0, 0
         min_ev, min_edge = o.get("min_ev", s["min_ev"]), o.get("min_edge", s["min_edge"])
         lo, hi = o.get("min_price", s["min_price"]), o.get("max_price", s["max_price"])
+        if not manual and o.get("strategy") and not self._kind_on(o["strategy"], o.get("kind")):
+            return False, f"{o.get('kind')} contracts off for this strategy", 0, 0
         if not manual and o["ev"] < min_ev:
             return False, f"EV below {min_ev:.3f}", 0, 0
         if o["ev"] <= 0:
@@ -1551,6 +1561,11 @@ class Engine:
             mp = self.model_p.get(p["ticker"])
             p["model_p"] = None if mp is None else (mp if p["side"] == "YES" else 1 - mp)
             p["entry"] = self.entry_expectation(s["mode"], p)
+            if not p.get("strategy"):
+                try:
+                    p["strategy"] = self._opened(s, p)[0]
+                except Exception:  # noqa: BLE001
+                    p["strategy"] = None
             rule = self.exit_rule(s, p)
             p["exit"] = {"tp": rule["tp"], "sl": rule["sl"], **self.exit_status(s, p, rule),
                          "pending": {leg: self.exit_hits.get((p["ticker"], p["side"], leg), 0) for leg in ("tp", "sl")}}
@@ -1584,7 +1599,8 @@ class Engine:
             "has_live_keys": bool(Config.KALSHI_LIVE_KEY_ID and Config.KALSHI_LIVE_PRIVATE_KEY_PATH),
             "portfolio": port, "day_pnl": (port["equity"] - start) if (start is not None and port["equity"] is not None) else None,
             "opportunities": opps, "resting": resting,
-            "strategies": [{"id": v["id"], "name": v["name"], "enabled": v["enabled"], "order": v["order"]}
+            "strategies": [{"id": v["id"], "name": v["name"], "enabled": v["enabled"], "order": v["order"],
+                            "kinds": {i["key"][5:]: bool(i["value"]) for i in v["items"] if i["key"].startswith("kind_")}}
                            for v in strategies.view()],
             "signal_names": strategies.SIGNAL_NAMES,
             "strategy_stats": self.strategy_stats(s["mode"]), "strategy_errors": self.strategy_errors,
