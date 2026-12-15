@@ -225,7 +225,7 @@ The strategy prices Kalshi contracts like the matchup strategy and lists its tra
 
 **Weekly backtest.** The **LSTM model** page shows every prior week of 2025 and 2026. Before each week, the network is retrained on earlier games only and then scored on that week: winners (against the sportsbook favourite), against the spread, over/under, and the strategy's Kalshi buys at the real price 30 minutes before kickoff, held to settlement. Past weeks use the official injury reports, because insider posts weren't stored back then.
 
-The app runs the network in numpy from `nflbet/model/weights/nfl_lstm.npz`, so the app and its packaged builds don't need torch; they keep the weights they shipped with. Retraining needs `pip install torch`: `python manage.py train-lstm` (live model), `python manage.py lstm-backtest` (weekly backtest) and `python manage.py lstm-holdout` (the study below).
+The app runs the network in numpy from `nflbet/model/weights/nfl_lstm.npz`, so the app and its packaged builds don't need torch; they keep the weights they shipped with. Retraining needs torch (`pip install -r requirements-train.txt`; `run.bat` and `run_mac.command` try to install it, and there are no Intel-Mac packages): `python manage.py train-lstm` (live model), `python manage.py lstm-backtest` (weekly backtest) and `python manage.py lstm-holdout` (the study below).
 
 Backtest (December 2026): trained on 2003 to Oct 2022, stopping point picked on Oct 2022 to Nov 2024, then scored on 640 later games it never saw.
 

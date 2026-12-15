@@ -50,6 +50,8 @@ fi
 echo "Installing / updating libraries..."
 .venv/bin/python -m pip install -q --disable-pip-version-check --upgrade pip
 .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt
+# torch: only for the LSTM daily retrain (no Intel-Mac packages exist); the app runs without it
+.venv/bin/python -m pip install -q --disable-pip-version-check -r requirements-train.txt 2>/dev/null || echo "torch not installed: the LSTM keeps its shipped weights"
 
 if [ ! -f .env ] && [ -f .env.example ]; then
   cp .env.example .env

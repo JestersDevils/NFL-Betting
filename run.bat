@@ -19,6 +19,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo Installing / updating requirements...
 ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt
+REM torch: only for the LSTM daily retrain; the app runs without it
+".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements-train.txt || echo torch not installed: the LSTM keeps its shipped weights
 if errorlevel 1 (
     echo Package install failed.
     pause
