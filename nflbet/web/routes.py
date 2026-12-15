@@ -104,8 +104,18 @@ def game_card(g):
     open_spread = info.get("open_home_spread") if info.get("open_home_spread") is not None else first.get("home_spread")
     open_total = info.get("open_total") if info.get("open_total") is not None else first.get("total")
     return {**g, "cons": cons, "info": info, "pred": pred, "kalshi": k, "poly": pm, "weather": w, "inj_out": inj_out,
-            "n_experts": n_exp, "open_spread": open_spread, "open_total": open_total,
+            "n_experts": n_exp, "open_spread": open_spread, "open_total": open_total, "lstm": _lstm_pred(gid),
             "qb_out": [i for i in inj_out if (i["position"] or "") == "QB"]}
+
+
+def _lstm_pred(gid):
+    """LSTM game model's latest prediction (saved by the trading engine's scan), in home-spread terms."""
+    from ..model import lstm
+    p = lstm.saved_predictions().get(gid)
+    if not p:
+        return None
+    return {**p, "home_spread": -p["margin"], "market_home_spread": -p["line"],
+            "win_p": p["home_win_p"] if p["winner"] == p["home"] else 1 - p["home_win_p"]}
 
 
 def available_weeks():
@@ -472,6 +482,38 @@ def api_kalshi_live():
     from ..trading.feed import FEED
     FEED.start(Config.KALSHI_FEED_SECONDS)       # no-op when already running
     return jsonify(FEED.view(request.args.get("game") or None))
+
+
+@bp.route("/lstm")
+def lstm_page():
+    """LSTM game model: this week's predictions (with the insiders' effect) and the walk-forward weekly backtest."""
+    from ..model import lstm
+    cw = db.get_meta("current_week") or {}
+    games = db.query("SELECT * FROM games WHERE season=? AND season_type=? AND week=? ORDER BY kickoff, id",
+                     (cw.get("season"), cw.get("season_type"), cw.get("week"))) if cw.get("week") else []
+    upcoming = [{**g, "l": _lstm_pred(g["id"])} for g in games]
+    bt = db.get_meta("lstm_weekly") or {}
+    weeks = sorted((bt.get("weeks") or {}).values(), key=lambda w: (w["season"], w["week"]), reverse=True)
+
+    def rec(key, strong=None):
+        sel = [g for w in weeks for g in w["games"] if strong is None or g[strong]]
+        wl = [sum(g[key] == x for g in sel) for x in "WLP"]
+        return {"w": wl[0], "l": wl[1], "p": wl[2], "pct": wl[0] / (wl[0] + wl[1]) if wl[0] + wl[1] else None}
+    bets = [b for w in weeks for b in w["bets"]]
+    dec = [g for w in weeks for g in w["games"] if g["pick_ok"] is not None]
+    totals = {"weeks": len(weeks), "games": sum(w["n"] for w in weeks), "decided": len(dec),
+              "winners": sum(g["pick_ok"] for g in dec), "line_winners": sum(bool(g["line_ok"]) for g in dec),
+              "ats": rec("ats"), "ats_strong": rec("ats", "ats_strong"), "ou": rec("ou"), "ou_strong": rec("ou", "ou_strong"),
+              "n_bets": len(bets), "staked": sum(b["cost"] for b in bets), "pnl": sum(b["pnl"] for b in bets),
+              "won": sum(b["won"] for b in bets)}
+    by_kind = {}
+    for b in bets:
+        k = by_kind.setdefault(b["kind"], {"n": 0, "staked": 0.0, "pnl": 0.0})
+        k["n"], k["staked"], k["pnl"] = k["n"] + 1, k["staked"] + b["cost"], k["pnl"] + b["pnl"]
+    w = lstm.weights()
+    return render_template("lstm.html", upcoming=upcoming, weeks=weeks, totals=totals, by_kind=by_kind,
+                           bt_ts=bt.get("ts"), model=(w or {}).get("meta") or {}, last_train=db.get_meta("lstm_last_train"),
+                           pred_ts=(db.get_meta("lstm_predictions") or {}).get("ts"), torch=lstm.torch_available())
 
 
 @bp.route("/news")

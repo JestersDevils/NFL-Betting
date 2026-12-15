@@ -5,6 +5,7 @@
 Starts in PAPER mode with auto-trading OFF. See README "Version 2" before enabling demo or live.
 """
 import os
+from datetime import datetime, timedelta
 import threading
 
 from nflbet import create_app, db
@@ -32,6 +33,8 @@ def start_scheduler():
                   id="trading", max_instances=1, coalesce=True)
     sched.add_job(refresh.pull_social, "interval", minutes=Config.SOCIAL_INTERVAL_MINUTES,
                   id="social", max_instances=1, coalesce=True)
+    sched.add_job(refresh.retrain_lstm, "interval", hours=1, id="lstm", max_instances=1, coalesce=True,
+                  next_run_time=datetime.now() + timedelta(minutes=5))   # retrains once a day, first check at start
     from nflbet.trading.feed import FEED      # live Kalshi prices every KALSHI_FEED_SECONDS
     FEED.start(Config.KALSHI_FEED_SECONDS)
     sched.start()

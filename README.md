@@ -215,6 +215,31 @@ Backtest (December 2026), all out of sample:
 
 The market already prices what these statistics know, so the strategy stays off. It is there to show its reasoning on live games and to be re-tested as seasons are added.
 
+### LSTM game model (10 min before kickoff, hold to settlement)
+
+`nflbet/model/lstm.py`, strategy `lstm` (on, execute flag off). The network is the stacked-LSTM regressor from the Trading_Strategies repo (`strategy_app/lstm_model.py`), trained the way `train_lstm.py` trains it: the oldest 80% of games train it, the next 10% pick the stopping point and the best of 3 seeds, and the newest 10% is only scored. Each time step holds one of the home team's and one of the away team's last 10 games: points, margin, covers and overs against the closing lines, offence and defence EPA per dropback and per carry, sacks, turnovers, pace, starting-QB changes and rest. The inputs for the game being priced are added too: the current line, the personnel matchup features (unit-vs-unit EPA, the starting QB, players ruled out), division game and dome. It predicts the winner, the home margin (expected spread) and the total, as a miss against the sportsbook line. The home page and each game page show these predictions.
+
+The strategy prices Kalshi contracts like the matchup strategy and lists its trades all the time. The auto-trader buys only inside the entry window (by default from 10 minutes before kickoff until 2 minutes before) and only when **Execute** is set to 1 on the Tuning page. Positions ride to settlement.
+
+**Daily retraining and insider reports.** Once a day (an hourly job checks), the app retrains the network on every game played so far and adds the newest finished week to the backtest. Every engine scan (every minute) re-runs the predictions with the current lines and the injury list, where the insiders' latest statuses (Bluesky / X) override ESPN's report. The network prices each game from ESPN's official report, which matches the official reports it was trained on. Each status the insiders report differently then moves the margin by the app's tuned injury values on the Tuning page (a starting QB out is 5 points by default; other positions are scaled and capped), as the main model does. The network couldn't be trusted with this itself: tested with a starting QB ruled out, it moved the margin the wrong way, because QB changes are too rare in its training data. The **LSTM model** page and each game page show how far the insider reports moved each prediction against ESPN's report alone.
+
+**Weekly backtest.** The **LSTM model** page shows every prior week of 2025 and 2026. Before each week, the network is retrained on earlier games only and then scored on that week: winners (against the sportsbook favourite), against the spread, over/under, and the strategy's Kalshi buys at the real price 30 minutes before kickoff, held to settlement. Past weeks use the official injury reports, because insider posts weren't stored back then.
+
+The app runs the network in numpy from `nflbet/model/weights/nfl_lstm.npz`, so the app and its packaged builds don't need torch; they keep the weights they shipped with. Retraining needs `pip install torch`: `python manage.py train-lstm` (live model), `python manage.py lstm-backtest` (weekly backtest) and `python manage.py lstm-holdout` (the study below).
+
+Backtest (December 2026): trained on 2003 to Oct 2022, stopping point picked on Oct 2022 to Nov 2024, then scored on 640 later games it never saw.
+
+| Test | LSTM | Closing line |
+|---|---|---|
+| Margin error (MAE, points) | 9.64 | 9.57 |
+| Total error (MAE, points) | 10.55 | 10.50 |
+| Winners picked | 67.7% | 67.9% |
+| Against the spread / over-under | 47-50% / 46-51% | 52.4% break-even |
+| Kalshi asks 30 min before kickoff, held to settlement | -4.7% ± 7.8% per $1 (1,139 contracts, 168 games) | |
+| Same, 2 h before kickoff | -2.9% ± 7.4% | |
+
+It shows no edge over the line, so Execute stays at 0 unless you choose otherwise.
+
 ### Combined signals
 
 Each signal gives its own probability that the contract pays out:

@@ -80,6 +80,7 @@ class Engine:
         self.model_p = {}
         self.games = {}
         self.strategy_errors = {}
+        self.lstm_error = None
         self.last_cycle = None
         self.last_error = None
         self._client = {}
@@ -205,8 +206,11 @@ class Engine:
         fee_take, fee_make = self.fee_rates()
         env = {"contracts": contracts, "games": games, "model_p": model_p, "market": market,
                "fee_take": fee_take, "fee_make": fee_make, "news": self._news(), "hist": self._hist(),
-               "matchup": self._matchup(gctxs, ctx) if strategies.settings()["matchup"]["enabled"] else {}}
+               "matchup": self._matchup(gctxs, ctx) if strategies.settings()["matchup"]["enabled"] else {},
+               "lstm": self._lstm(gctxs, ctx, market)}
         opps, errors = strategies.generate(env)
+        if self.lstm_error:
+            errors.setdefault("lstm", self.lstm_error)
         opps.sort(key=lambda o: -o["ev"])
         with self.lock:
             self.opps, self.contracts, self.model_p, self.games = opps, contracts, model_p, games
@@ -227,6 +231,19 @@ class Engine:
                 "F": (lambda x: sm.cdf(x, s)) if s is not None else None,
                 "Ft": (lambda x: tm.cdf(x, tau)) if tau is not None else None,
                 "s": s, "tau": tau, "sm": sm, "tm": tm}
+
+    def _lstm(self, gctxs, ctx, market):
+        """LSTM game model's winner / margin / total for each upcoming game (also saved for the pages)."""
+        from ..model import lstm
+        try:
+            out = lstm.upcoming(gctxs, ctx, market)
+            lstm.save_predictions(out)
+            self.lstm_error = None
+            return out
+        except Exception as e:  # noqa: BLE001  the other strategies still run
+            log.exception("LSTM predictions failed")
+            self.lstm_error = f"{type(e).__name__}: {e}"
+            return {}
 
     @staticmethod
     def _matchup(gctxs, ctx):
@@ -478,7 +495,7 @@ class Engine:
                 c["yes_ask"] - c["yes_bid"] > s.get("max_spread", 1) + 1e-9:
             return False, "bid/ask spread too wide", 0, 0
         ko = datetime.fromisoformat(o["kickoff"].replace("Z", "+00:00"))
-        if ko - datetime.now(timezone.utc) < timedelta(minutes=s["cutoff_min"]):
+        if ko - datetime.now(timezone.utc) < timedelta(minutes=o.get("cutoff_min", s["cutoff_min"])):
             return False, "too close to kickoff", 0, 0
         if o.get("needs_model", True) and not self._inputs_fresh(s):
             return False, "model inputs stale - run a refresh", 0, 0
@@ -526,6 +543,12 @@ class Engine:
             return False, f"edge {edge_real * 100:.1f}c below {min_edge * 100:.1f}c", 0, 0
         if ev_real <= 0:
             return False, "no positive expected profit after fees", 0, 0
+        if not manual:     # strategies that list trades before they may place them (lstm)
+            wait = o.get("enter_within_min")
+            if wait is not None and ko - datetime.now(timezone.utc) > timedelta(minutes=wait):
+                return False, f"would buy {count}; enters {wait:g} min before kickoff", count, cost
+            if o.get("execute") is False:
+                return False, f"would buy {count}; execute flag off (shown only)", count, cost
         return True, "ready", count, cost
 
     # ---------------------------------------------------------------- execution

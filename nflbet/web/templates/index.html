@@ -61,7 +61,7 @@
     <tr>
       <th>Kickoff</th><th>Matchup (away @ home)</th><th>Home spread<br><span class="small">open → now</span></th>
       <th>Total<br><span class="small">open → now</span></th><th class="num">Books<br>home %</th><th class="num" title="Kalshi mid price, updated live every few seconds">Kalshi<br>home % <span class="kl-dot" title="live"></span></th>
-      <th class="num">ESPN FPI<br>home %</th><th>Model pick</th><th>Fair line</th><th>Spread bet</th><th>Total bet</th><th>ML bet</th>
+      <th class="num">ESPN FPI<br>home %</th><th>Model pick</th><th>Fair line</th><th title="LSTM game model: winner, expected home spread, expected total">LSTM<br><span class="small">win · spread · total</span></th><th>Spread bet</th><th>Total bet</th><th>ML bet</th>
       <th>Weather</th><th>Key injuries</th><th>Result</th>
     </tr>
     {% for c in cards %}{% set p = c.pred %}
@@ -77,6 +77,7 @@
       <td>{% if p %}<b>{{ p.pick_team }}</b> {{ (p.home_prob if p.pick_team == c.home else 1 - p.home_prob)|pct }}
           <span class="badge {{ p.confidence }}">{{ p.confidence }}</span>{% else %}–{% endif %}</td>
       <td>{% if p %}{{ c.home }} {{ p.fair_home_spread|signed(1) }}{% else %}–{% endif %}</td>
+      <td class="small">{% set l = c.lstm %}{% if l and c.status == 'pre' %}<b>{{ l.winner }}</b> {{ l.win_p|pct }}<br>{{ c.home }} {{ l.home_spread|signed(1) }} · O/U {{ l.total|num(1) }}{% else %}<span class="muted">–</span>{% endif %}</td>
       <td>{{ bet_cell(p, 'ats', c.home) }}</td>
       <td>{{ bet_cell(p, 'total', c.home) }}</td>
       <td>{{ bet_cell(p, 'ml', c.home) }}</td>

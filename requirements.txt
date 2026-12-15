@@ -10,3 +10,4 @@ nflreadpy>=0.1.5  # nflverse team / player stats, injuries, rosters (optional: t
 pandas>=2.2
 numpy>=1.26
 duckdb>=1.1  # Sports lead-lag snapshots (data/sports/sports.duckdb)
+torch>=2.5           # LSTM daily retraining only; the app and the packaged builds run the model in numpy

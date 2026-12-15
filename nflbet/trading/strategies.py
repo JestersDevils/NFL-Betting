@@ -23,6 +23,9 @@ Research behind each one (see README -> Strategies):
   matchup      Personnel matchup model (model/matchup.py): unit-vs-unit EPA ratings, the starting QB and injured
                players' production predict how far the result lands from the sportsbook spread / total; contracts
                are priced with the paper's line-conditional F shifted by that miss and held to settlement.
+  lstm         The Trading_Strategies stacked-LSTM network trained on NFL team / player game sequences
+               (model/lstm.py) predicts the miss against the spread and total; entered a set number of minutes
+               before kickoff and held to settlement; an execute flag lets it only list trades.
   combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
                calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
                each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
@@ -238,6 +241,47 @@ STRATEGIES["matchup"] = {
         "min_total_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted total miss (points)"),
         "book_max_age_min": dict(d=180, lo=5, hi=1440, step=5, label="Sportsbook line no older than (min)",
                                  help="the line the miss is measured from"),
+        "hold_to_settle": dict(d=1, lo=0, hi=1, step=1, label="Hold to settlement (1 = yes)",
+                               help="1 = the global take-profit / stop-loss is ignored for these positions"),
+    },
+}
+
+STRATEGIES["lstm"] = {
+    "name": "LSTM game model (10 min before kickoff, hold to settlement)",
+    "cite": "Trading_Strategies LSTM (strategy_app/lstm_model.py) on nflverse team and player stats; "
+            "Dmochowski (2023) line-conditional distribution",
+    "summary": "The stacked-LSTM network from the Trading_Strategies repo, trained on NFL games (model/lstm.py): "
+               "each team's last 10 games (scores, covers and overs against the closing lines, offence and defence "
+               "EPA per dropback and per carry, sacks, turnovers, pace, starting-QB changes, rest) plus the personnel "
+               "matchup for the game (unit-vs-unit EPA, the starting QB, production of players ruled out) and the "
+               "current line. It predicts the winner, the home margin and the total as a miss against the sportsbook "
+               "spread and total; contracts are priced with the paper's line-conditional distribution shifted by "
+               "that miss. Candidates show all the time; they are bought only inside the entry window (from "
+               "'Enter ... minutes before kickoff' to 'No new entries inside'), only with the execute flag on, and "
+               "held to settlement. Retrained daily on every game played; predictions re-run every scan with the current "
+               "lines and the insiders' latest injury statuses. Weekly walk-forward results: LSTM model page. "
+               "Backtest (Dec 2026, trained on 2003 to Oct 2022, stopping point picked on Oct 2022 to Nov 2024, scored "
+               "on 640 later games it never saw): it did not beat the closing line (margin error 9.64 vs 9.57 points, "
+               "total 10.55 vs 10.50, winners 67.7% vs 67.9%, against the spread 47-50% vs 52.4% break-even). At real "
+               "Kalshi asks 30 min before kickoff, held to settlement, these rules returned -4.7% +- 7.8% per $1 "
+               "(1,139 contracts, 168 games; spreads -1.4%, totals -8.4%, winners -9.4%), -2.9% 2 h before. "
+               "No evidence of an edge: execute is off by default.",
+    "order": "take", "default_on": True,
+    "params": {
+        **_c(min_ev=0.03, min_edge=0.03),
+        "execute": dict(d=0, lo=0, hi=1, step=1, label="Execute trades (1) or only show them (0)",
+                        help="0 = the auto-trader lists the trades but never places them"),
+        "entry_min": dict(d=10, lo=1, hi=240, step=1, label="Enter this many minutes before kickoff",
+                          help="the auto-trader buys from this point on (scans run every minute)"),
+        "last_entry_min": dict(d=2, lo=0, hi=60, step=1, label="No new entries inside (min before kickoff)",
+                               help="replaces the global kickoff cutoff for this strategy"),
+        "min_spread_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted spread miss (points)",
+                               help="game-winner and spread contracts: |LSTM margin - sportsbook line|"),
+        "min_total_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted total miss (points)"),
+        "model_edge_only": dict(d=1, lo=0, hi=1, step=1, label="Edge must come from the LSTM (1 = yes)",
+                                help="1 = skip a side that would clear the min edge at the sportsbook line alone "
+                                     "(that is Kalshi lagging the books, not the model)"),
+        "book_max_age_min": dict(d=180, lo=5, hi=1440, step=5, label="Sportsbook line no older than (min)"),
         "hold_to_settle": dict(d=1, lo=0, hi=1, step=1, label="Hold to settlement (1 = yes)",
                                help="1 = the global take-profit / stop-loss is ignored for these positions"),
     },
@@ -724,9 +768,47 @@ def run_matchup(cfg, env):
     return out
 
 
+def run_lstm(cfg, env):
+    """LSTM game model: same pricing as matchup (paper's F at the sportsbook line shifted by the predicted miss);
+    every candidate carries the entry window and the execute flag, which the engine's check() enforces."""
+    out = []
+    est = env.get("lstm") or {}
+    for c in env["contracts"].values():
+        gid = c["game_id"]
+        mu, mk = est.get(gid), env["market"].get(gid) or {}
+        if not mu or mk.get("F") is None or not mk.get("fetched_at"):
+            continue
+        if datetime.now(timezone.utc) - datetime.fromisoformat(mk["fetched_at"]) > timedelta(minutes=cfg["book_max_age_min"]):
+            continue
+        total = c["kind"] == "total"
+        d = mu["d_total"] if total else mu["d_margin"]
+        if abs(d) < (cfg["min_total_gap"] if total else cfg["min_spread_gap"]) or (total and mk.get("Ft") is None):
+            continue
+        g = env["games"][gid]
+        sm, tm, s, tau = mk["sm"], mk["tm"], mk["s"], mk["tau"]
+        p = markets.yes_probability(c, g["home"], lambda x: sm.cdf(x, s, mu["d_margin"]),
+                                    (lambda x: tm.cdf(x, tau, mu["d_total"])) if tau is not None else None)
+        p0 = markets.yes_probability(c, g["home"], mk["F"], mk.get("Ft"))
+        if p is None or p0 is None or abs(p - p0) < 1e-6:
+            continue
+        why = (f"LSTM: total {mu['total']:.1f} vs {tau:g} ({d:+.1f})" if total else
+               f"LSTM: {g['home']} margin {mu['margin']:+.1f} vs line {s:+g} ({d:+.1f}); "
+               f"{mu['winner']} wins {max(mu['home_win_p'], 1 - mu['home_win_p']) * 100:.0f}%")
+        favoured = "YES" if p > p0 else "NO"
+        for o in take_sides("lstm", cfg, env, c, p, why):
+            if o["side"] != favoured:
+                continue
+            p0_side = p0 if o["side"] == "YES" else 1 - p0
+            if cfg["model_edge_only"] and p0_side - (o["p"] - o["edge"]) >= cfg["min_edge"]:
+                continue
+            o.update(execute=bool(cfg["execute"]), enter_within_min=cfg["entry_min"], cutoff_min=cfg["last_entry_min"])
+            out.append(o)
+    return out
+
+
 def hold_to_settle(sid):
     """Strategies whose positions skip the global take-profit / stop-loss."""
-    return sid == "matchup" and bool(settings()["matchup"].get("hold_to_settle", 1))
+    return sid in ("matchup", "lstm") and bool(settings()[sid].get("hold_to_settle", 1))
 
 
 def run_lead_lag(cfg, env):
@@ -752,6 +834,7 @@ def run_lead_lag(cfg, env):
 
 RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
            "book_gap": run_book_gap, "lead_lag": run_lead_lag, "flow": run_flow, "matchup": run_matchup,
+           "lstm": run_lstm,
            "combo": run_combo}   # combo last: reuses flow reads
 
 

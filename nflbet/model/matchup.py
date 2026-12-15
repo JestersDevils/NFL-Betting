@@ -337,7 +337,7 @@ def upcoming_features(m, g, injuries, depth):
                 out_ids.append(pid)
                 outs[side].append((pid, (inj.get("position") or "").upper()))
         starter = g.get(f"{side}_qb_id")
-        if not starter:
+        if not starter or starter in out_ids:     # the scheduled starter is ruled out (ESPN or an insider)
             starter = next((q for q in depth.get(team, []) if q not in out_ids), None)
         qbs[side] = starter
     return m.features(g, units=units, qbs=qbs, outs=outs)

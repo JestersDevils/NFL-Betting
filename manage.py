@@ -3,6 +3,9 @@
     python manage.py refresh [--odds] [--experts]   pull all sources, predict, grade
     python manage.py backfill [SEASON]              build graded history for completed games
     python manage.py grade                          re-grade finished games
+    python manage.py train-lstm [SEEDS]             retrain the live LSTM game model (needs torch: pip install torch)
+    python manage.py lstm-backtest [--redo]         walk-forward weekly LSTM backtest, 2025-26 (needs torch)
+    python manage.py lstm-holdout                   one-off 80/10/10 LSTM study (needs torch)
 """
 import sys
 
@@ -22,6 +25,15 @@ def main(argv):
         print(backfill.backfill(int(argv[2]) if len(argv) > 2 else None))
     elif cmd == "grade":
         print(grading.grade_all())
+    elif cmd == "train-lstm":
+        from nflbet.model import lstm
+        lstm.train(seeds=int(argv[2]) if len(argv) > 2 else 3)
+    elif cmd == "lstm-backtest":
+        from nflbet.model import lstm
+        lstm.backtest_weeks(redo="--redo" in argv)
+    elif cmd == "lstm-holdout":
+        from nflbet.model import lstm
+        lstm.holdout()
     else:
         print(__doc__)
 

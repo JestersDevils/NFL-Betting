@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}LSTM model · NFL Lines Lab{% endblock %}
+{% macro rec(r) -%}{{ r.w }}-{{ r.l }}{% if r.p %}-{{ r.p }}{% endif %} <span class="muted small">{{ r.pct|pct(1) if r.pct is not none else '–' }}</span>{%- endmacro %}
+{% macro money(v) -%}<span class="{{ 'ev-pos' if v > 0 else ('ev-neg' if v < 0 else '') }}">{{ '%+.2f'|format(v) }}</span>{%- endmacro %}
+{% macro res(x) -%}<span class="badge {{ {'W': 'win', 'L': 'loss', 'P': 'push'}[x] }}">{{ x }}</span>{%- endmacro %}
+{% block content %}
+<h1>LSTM game model</h1>
+<div class="sub">The Trading_Strategies stacked-LSTM network trained on each team's last 10 games (scores, covers and overs, offence and
+  defence EPA, sacks, turnovers, pace, QB changes, rest) plus the matchup for the game (starting QB, players ruled out, unit vs unit)
+  and the current line. It predicts the winner, the expected spread and the expected total.
+  {% if last_train %}Retrained {{ last_train.ts|et }} on {{ '{:,}'.format(last_train.n) }} games through {{ last_train.data_end }};{% elif model.trained_on %}Trained {{ model.trained_on[:10] }};{% endif %}
+  {% if torch %}retrains once a day.{% else %}<b>torch is not installed here, so it keeps the shipped weights</b> (pip install torch to retrain daily).{% endif %}
+  Predictions re-run every minute with the current lines and the insiders' latest injury statuses{% if pred_ts %} (last {{ pred_ts|et }}){% endif %}.</div>
+
+<div class="card">
+  <h2>This week</h2>
+  <table>
+    <tr><th>Kickoff</th><th>Game</th><th>Winner</th><th>Expected spread<br><span class="small">home, vs line</span></th>
+      <th>Expected total<br><span class="small">vs line</span></th><th>Insider reports moved it</th></tr>
+    {% for g in upcoming %}{% set l = g.l %}
+    <tr>
+      <td class="muted small">{{ g.kickoff|et }}</td>
+      <td><a href="{{ url_for('main.game', gid=g.id) }}">{{ g.away }} @ {{ g.home }}</a>{% if g.status != 'pre' %} <span class="muted small">{{ g.status_detail or g.status }}</span>{% endif %}</td>
+      {% if l %}
+      <td><b>{{ l.winner }}</b> {{ l.win_p|pct(1) }}</td>
+      <td>{{ g.home }} {{ l.home_spread|signed(1) }} <span class="muted small">vs {{ l.market_home_spread|signed(1) }}</span></td>
+      <td>{{ l.total|num(1) }} <span class="muted small">vs {{ l.total_line|num(1) }}</span></td>
+      <td class="small">{% if l.insider_notes %}{{ g.home }} margin {{ l.insider_margin|signed(1) }} pts, win {{ (l.insider_p * 100)|signed(1) }} pts
+          <br><span class="muted">{{ l.insider_notes|join('; ') }}</span>{% else %}<span class="muted">no insider changes vs ESPN</span>{% endif %}</td>
+      {% else %}<td colspan="4" class="muted">no prediction{% if g.status != 'pre' %} (started){% endif %}</td>{% endif %}
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">No games this week.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>Backtest: prior weeks <span class="muted small">walk-forward: before each week the network is retrained on every earlier game only, then scored on that week</span></h2>
+  {% if weeks %}
+  <div class="tiles">
+    <div class="tile"><div class="label">Winners picked</div>
+      <div class="value">{{ totals.winners }}/{{ totals.decided }} {{ (totals.winners / totals.decided)|pct(1) if totals.decided else '' }}</div>
+      <div class="note">Sportsbook favourite: {{ totals.line_winners }}/{{ totals.decided }} {{ (totals.line_winners / totals.decided)|pct(1) if totals.decided else '' }}</div></div>
+    <div class="tile"><div class="label">Against the spread</div><div class="value">{{ rec(totals.ats) }}</div>
+      <div class="note">Predicted miss ≥ min gap: {{ rec(totals.ats_strong) }} · 52.4% breaks even at −110</div></div>
+    <div class="tile"><div class="label">Over / under</div><div class="value">{{ rec(totals.ou) }}</div>
+      <div class="note">Predicted miss ≥ min gap: {{ rec(totals.ou_strong) }}</div></div>
+    <div class="tile"><div class="label">Kalshi strategy, held to settlement</div>
+      <div class="value">{{ money(totals.pnl) }} <span class="muted small">on ${{ '%.2f'|format(totals.staked) }}</span></div>
+      <div class="note">{{ totals.n_bets }} contracts ({{ totals.won }} won){% if totals.staked %}, {{ (totals.pnl / totals.staked * 100)|signed(1) }}% per $1{% endif %}
+        {% for k, v in by_kind.items() %} · {{ k }} {{ v.n }}: {{ (v.pnl / v.staked * 100)|signed(1) }}%{% endfor %}</div></div>
+  </div>
+  <p class="small muted">{{ totals.weeks }} weeks, {{ totals.games }} games. Kalshi: one contract per buy at the real ask 30 min before kickoff
+    (the closest stored price to the 10-minute entry), current strategy settings, fees included, held to settlement. Injuries in past weeks
+    come from the official reports; insider posts weren't stored back then. Updated {{ bt_ts|et }}.</p>
+  <table>
+    <tr><th>Week</th><th>Games</th><th>Winners<br><span class="small">LSTM · line</span></th><th>ATS</th><th>ATS ≥ gap</th>
+      <th>O/U</th><th>O/U ≥ gap</th><th class="num">Kalshi buys</th><th class="num">Staked</th><th class="num">P&amp;L</th></tr>
+    {% for w in weeks %}
+    <tr>
+      <td><details><summary><b>{{ w.season }} wk {{ w.week }}</b> <span class="muted small">from {{ w.from }}</span></summary>
+        <div class="small muted">trained on games through {{ w.trained_through }}</div>
+        <table class="small">
+          <tr><th>Game</th><th>Final</th><th>Pick</th><th>Line</th><th>LSTM miss</th><th>ATS</th><th>O/U</th></tr>
+          {% for g in w.games %}
+          <tr><td>{{ g.away }} @ {{ g.home }}</td><td>{{ g.away_score }}-{{ g.home_score }}</td>
+            <td>{{ g.pick }} {{ (g.home_win_p if g.pick == g.home else 1 - g.home_win_p)|pct }} {% if g.pick_ok is not none %}{{ res('W' if g.pick_ok else 'L') }}{% endif %}</td>
+            <td>{{ g.home }} {{ (-g.line)|signed(1) }} · {{ g.total_line }}</td>
+            <td>{{ g.d_margin|signed(1) }} · {{ g.d_total|signed(1) }}</td>
+            <td>{{ g.ats_side }} {{ res(g.ats) }}{% if g.ats_strong %} ★{% endif %}</td>
+            <td>{{ g.ou_side }} {{ res(g.ou) }}{% if g.ou_strong %} ★{% endif %}</td></tr>
+          {% endfor %}
+        </table>
+        {% if w.bets %}<table class="small">
+          <tr><th>Kalshi buy</th><th>Side</th><th class="num">Price</th><th class="num">LSTM p</th><th>Result</th><th class="num">P&amp;L</th></tr>
+          {% for b in w.bets %}<tr><td>{{ b.what }}</td><td>{{ b.side }}</td><td class="num">{{ '%.2f'|format(b.price) }}</td>
+            <td class="num">{{ b.p|pct }}</td><td>{{ res('W' if b.won else 'L') }}</td><td class="num">{{ money(b.pnl) }}</td></tr>{% endfor %}
+        </table>{% endif %}
+      </details></td>
+      <td>{{ w.n }}</td>
+      <td>{{ w.winners }}/{{ w.decided }} · {{ w.line_winners }}</td>
+      <td>{{ w.ats }}</td><td>{{ w.ats_strong }}</td><td>{{ w.ou }}</td><td>{{ w.ou_strong }}</td>
+      <td class="num">{{ w.n_bets }}</td><td class="num">{{ '%.2f'|format(w.staked) }}</td><td class="num">{{ money(w.pnl) }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="small muted">★ = predicted miss at least the strategy's minimum gap. Records are W-L-P.</p>
+  {% else %}
+  <p class="muted">No backtest yet. It runs with the daily retrain, or now with <code>python manage.py lstm-backtest</code> (needs torch).</p>
+  {% endif %}
+</div>
+{% endblock %}

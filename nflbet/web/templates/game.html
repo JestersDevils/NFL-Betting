@@ -32,6 +32,20 @@
     <div class="note">{% if detail.total_notes %}{{ detail.total_notes|join('; ') }}{% else %}No weather/movement adjustment{% endif %}</div></div>
 </div>
 
+{% if g.lstm and g.status == 'pre' %}{% set l = g.lstm %}
+<div class="tiles">
+  <div class="tile"><div class="label">LSTM model: winner</div>
+    <div class="value">{{ l.winner }} {{ l.win_p|pct(1) }}</div>
+    <div class="note">{% if l.insider_notes %}Insider reports moved {{ g.home }} {{ (l.insider_p * 100)|signed(1) }} pts: {{ l.insider_notes|join('; ') }}{% else %}No insider changes vs ESPN's report{% endif %} · <a href="{{ url_for('main.lstm_page') }}">backtest</a></div></div>
+  <div class="tile"><div class="label">LSTM expected spread ({{ g.home }})</div>
+    <div class="value">{{ l.home_spread|signed(1) }} <span class="muted small">vs {{ l.market_home_spread|signed(1) }}</span></div>
+    <div class="note">Miss vs the line {{ l.d_margin|signed(1) }} pts (home margin)</div></div>
+  <div class="tile"><div class="label">LSTM expected total</div>
+    <div class="value">{{ l.total|num(1) }} <span class="muted small">vs {{ l.total_line|num(1) }}</span></div>
+    <div class="note">Miss vs the line {{ l.d_total|signed(1) }} pts · backtest: no edge over the line</div></div>
+</div>
+{% endif %}
+
 <div class="card">
   <h2>Recommendations</h2>
   <table>

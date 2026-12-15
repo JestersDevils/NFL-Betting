@@ -511,3 +511,11 @@ def pull_social():
     if _step("Insider posts (Bluesky / X)", social.pull) and social.LAST_CHANGED:
         # a player's status moved: re-price the site's picks now (the trading engine re-reads every minute)
         _step("Predictions", run_predictions)
+
+
+def retrain_lstm():
+    """Scheduler job (hourly; does the work once a day): extend the LSTM weekly backtest with the newest finished
+    week and retrain the live LSTM on every game played. Its predictions are re-run every engine scan (every
+    minute) with the current lines and the insiders' latest injury statuses."""
+    from ..model import lstm
+    _step("LSTM daily retrain", lstm.daily)

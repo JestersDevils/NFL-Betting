@@ -17,6 +17,7 @@ SEP = os.pathsep   # PyInstaller --add-data separator: ';' on Windows, ':' on ma
 def main():
     data = [("nflbet/web/templates", "nflbet/web/templates"),
             ("nflbet/web/static", "nflbet/web/static"),
+            ("nflbet/model/weights", "nflbet/model/weights"),     # trained LSTM (numpy only at run time)
             ("expert_sources.json", ".")]
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--console",
             "--name", "NFLLinesLab", "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
@@ -24,7 +25,8 @@ def main():
     for src, dst in data:
         args += ["--add-data", f"{ROOT / src}{SEP}{dst}"]
     args += ["--collect-submodules", "nflbet", "--collect-submodules", "apscheduler", "--copy-metadata", "apscheduler",
-             "--collect-data", "tzdata", "--collect-data", "certifi", "--exclude-module", "tkinter"]
+             "--collect-data", "tzdata", "--collect-data", "certifi", "--exclude-module", "tkinter",
+             "--exclude-module", "torch"]   # torch is only for training the LSTM; the app runs it in numpy
     if sys.platform == "darwin":
         args += ["--osx-bundle-identifier", "com.nfllineslab.app"]
     args.append(str(ROOT / "app_main.py"))
