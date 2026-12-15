@@ -163,9 +163,10 @@ class Engine:
         strategies.migrate_from_limits(s)
         ctx = context.get()
         games = {g["id"]: g for g in upcoming_games()}
-        models, market = {}, {}
+        models, market, gctxs = {}, {}, {}
         for gid, g in games.items():
             gctx = build_context(g, ctx)
+            gctxs[gid] = gctx
             res = predictor.predict(gctx, ctx["spread_model"], ctx["total_model"])
             if res:
                 models[gid] = res
@@ -203,7 +204,8 @@ class Engine:
         self._record_ticks(contracts)
         fee_take, fee_make = self.fee_rates()
         env = {"contracts": contracts, "games": games, "model_p": model_p, "market": market,
-               "fee_take": fee_take, "fee_make": fee_make, "news": self._news(), "hist": self._hist()}
+               "fee_take": fee_take, "fee_make": fee_make, "news": self._news(), "hist": self._hist(),
+               "matchup": self._matchup(gctxs, ctx) if strategies.settings()["matchup"]["enabled"] else {}}
         opps, errors = strategies.generate(env)
         opps.sort(key=lambda o: -o["ev"])
         with self.lock:
@@ -223,7 +225,30 @@ class Engine:
         sm, tm = ctx["spread_model"], ctx["total_model"]
         return {"fetched_at": cons["fetched_at"] if cons else None, "home_prob": gctx.get("market_home_prob"),
                 "F": (lambda x: sm.cdf(x, s)) if s is not None else None,
-                "Ft": (lambda x: tm.cdf(x, tau)) if tau is not None else None}
+                "Ft": (lambda x: tm.cdf(x, tau)) if tau is not None else None,
+                "s": s, "tau": tau, "sm": sm, "tm": tm}
+
+    @staticmethod
+    def _matchup(gctxs, ctx):
+        """Personnel matchup model's predicted miss vs the sportsbook spread / total for each upcoming game."""
+        from ..model import matchup
+        m, fit = matchup.get(ctx["games"])
+        if not fit:
+            return {}
+        depth = {}
+        for r in db.query("SELECT team, gsis_id FROM nflv_depth WHERE pos='QB' ORDER BY team, rank"):
+            depth.setdefault(r["team"], []).append(r["gsis_id"])
+        out = {}
+        for gid, gctx in gctxs.items():
+            nv = ctx["by_espn"].get(gid)
+            f = matchup.upcoming_features(m, nv, gctx.get("injuries") or [], depth) if nv else None
+            if not f:
+                continue
+            ps, pt = m.predict(f, fit)
+            top = lambda kind: ", ".join(f"{matchup.FEAT_NAMES[k]} {v:+.1f}" for k, v in sorted(  # noqa: E731
+                m.contributions(f, fit, kind).items(), key=lambda kv: -abs(kv[1]))[:2])
+            out[gid] = {"d_margin": ps, "d_total": pt, "why_spread": top("spread"), "why_total": top("total")}
+        return out
 
     @staticmethod
     def _book_p(c, g, mk):
@@ -990,6 +1015,10 @@ class Engine:
                              (s["mode"], pos["ticker"], pos["side"]))
         else:
             r = rules.get((pos["ticker"], pos["side"]))
+        if not r:   # strategies that ride to settlement ignore the global rule (a per-position rule still applies)
+            sid, _ = self._opened(s, pos)
+            if sid and strategies.hold_to_settle(sid):
+                return {"tp": ("off", None, "strategy"), "sl": ("off", None, "strategy")}
         out = {}
         for leg in ("tp", "sl"):
             t = (r or {}).get(f"{leg}_type") or "global"

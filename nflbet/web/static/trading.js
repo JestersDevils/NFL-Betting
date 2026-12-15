@@ -6,6 +6,7 @@ const openExit = new Set();  // positions whose exit-rule editor is open
 // ---- take profit / stop loss -----------------------------------------------------------------
 function legText(leg, r) {
   const [t, v, src] = r;
+  if (src === "strategy") return `<span class="muted">${leg} off (held to settlement)</span>`;
   if (t !== "pct") return `<span class="muted">${leg} off</span>`;
   return `${leg} ${leg === "TP" ? "+" : "−"}${Number(v).toFixed(1).replace(/\.0$/, "")}%${src === "global" ? ' <span class="muted">(global)</span>' : ""}`;
 }

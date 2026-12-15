@@ -55,6 +55,7 @@ def load_games(force=False):
                 "div_game": r["div_game"] == "1", "roof": r["roof"],
                 "temp": _f(r["temp"]), "wind": _f(r["wind"]),
                 "home_qb": r["home_qb_name"], "away_qb": r["away_qb_name"],
+                "home_qb_id": r.get("home_qb_id") or None, "away_qb_id": r.get("away_qb_id") or None,
             })
     rows.sort(key=lambda g: (g["gameday"], g["gametime"] or ""))
     return rows

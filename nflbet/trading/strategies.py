@@ -20,6 +20,9 @@ Research behind each one (see README -> Strategies):
   lead_lag     Book-gap trading gated by this app's own measurement (leadlag.py): only while the sportsbooks have
                been measured to lead Kalshi and buying the gap has paid, sell after the measured holding time.
   flow         Ng et al.: net order imbalance from LARGE trades predicts subsequent returns.
+  matchup      Personnel matchup model (model/matchup.py): unit-vs-unit EPA ratings, the starting QB and injured
+               players' production predict how far the result lands from the sportsbook spread / total; contracts
+               are priced with the paper's line-conditional F shifted by that miss and held to settlement.
   combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
                calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
                each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
@@ -206,6 +209,37 @@ STRATEGIES = {
             "max_markets": dict(d=25, lo=1, hi=200, step=1, label="Markets checked per scan (by volume)"),
             "model_agree": dict(d=1, lo=0, hi=1, step=1, label="Require model not to disagree (1 = yes)"),
         },
+    },
+}
+
+STRATEGIES["matchup"] = {
+    "name": "Personnel matchup (hold to settlement)",
+    "cite": "nflverse play-by-play EPA via nflreadpy; Dmochowski (2023) line-conditional distribution",
+    "summary": "Rates every unit from games already played (pass and rush offence vs the opponent's pass and rush "
+               "defence in EPA per play, sack rates, turnovers, pace), the starting QB's own form against the QBs "
+               "behind the team's recent numbers, and the production of players ruled out (ESPN and insider "
+               "reports). A ridge regression, fit season by season on earlier seasons only, predicts how far the "
+               "result lands from the sportsbook spread and total. Contracts are priced with the paper's "
+               "line-conditional distribution at the sportsbook line shifted by that miss; it buys only the side "
+               "the matchup favours, and only when the predicted miss is at least the minimum gap. Positions are "
+               "held to settlement (no take-profit / stop-loss unless you set one on the position). "
+               "Backtest (Dec 2026): out of sample 2014-2026 (3,502 games) the predicted miss had no relation to "
+               "the real one (correlation -0.02 spreads, -0.01 totals; ATS 47-53% at every threshold vs 52.4% "
+               "break-even), and the stats-only margin is a worse forecast than the closing line (MAE 10.3 vs 9.9). "
+               "At Kalshi prices held to settlement (2025-26, this rule exactly: |miss| >= 1 pt, the edge created by "
+               "the matchup alone) it returned -8.3% per $1 on 600 contracts in 95 games 2 h before kickoff and "
+               "-15.3% 24 h before (wide intervals, neither positive). The market already prices this information: "
+               "off by default.",
+    "order": "take", "default_on": False,
+    "params": {
+        **_c(min_ev=0.03, min_edge=0.03),
+        "min_spread_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted spread miss (points)",
+                               help="game-winner and spread contracts: |predicted result - sportsbook line|"),
+        "min_total_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted total miss (points)"),
+        "book_max_age_min": dict(d=180, lo=5, hi=1440, step=5, label="Sportsbook line no older than (min)",
+                                 help="the line the miss is measured from"),
+        "hold_to_settle": dict(d=1, lo=0, hi=1, step=1, label="Hold to settlement (1 = yes)",
+                               help="1 = the global take-profit / stop-loss is ignored for these positions"),
     },
 }
 
@@ -655,6 +689,46 @@ def run_combo(cfg, env):
     return out
 
 
+def run_matchup(cfg, env):
+    """Price each contract at the sportsbook line shifted by the matchup model's predicted miss; buy only the side
+    the shift favours (the edge must come from the matchup, not from Kalshi lagging the books)."""
+    out = []
+    est = env.get("matchup") or {}
+    for c in env["contracts"].values():
+        gid = c["game_id"]
+        mu, mk = est.get(gid), env["market"].get(gid) or {}
+        if not mu or mk.get("F") is None or not mk.get("fetched_at"):
+            continue
+        if datetime.now(timezone.utc) - datetime.fromisoformat(mk["fetched_at"]) > timedelta(minutes=cfg["book_max_age_min"]):
+            continue
+        total = c["kind"] == "total"
+        d = mu["d_total"] if total else mu["d_margin"]
+        if abs(d) < (cfg["min_total_gap"] if total else cfg["min_spread_gap"]) or (total and mk.get("Ft") is None):
+            continue
+        g = env["games"][gid]
+        sm, tm, s, tau = mk["sm"], mk["tm"], mk["s"], mk["tau"]
+        p = markets.yes_probability(c, g["home"], lambda x: sm.cdf(x, s, mu["d_margin"]),
+                                    (lambda x: tm.cdf(x, tau, mu["d_total"])) if tau is not None else None)
+        p0 = markets.yes_probability(c, g["home"], mk["F"], mk.get("Ft"))
+        if p is None or p0 is None or abs(p - p0) < 1e-6:
+            continue
+        why = (f"matchup: total {d:+.1f} pts vs {tau:g} ({mu['why_total']})" if total else
+               f"matchup: {g['home']} margin {d:+.1f} pts vs line {s:+g} ({mu['why_spread']})")
+        favoured = "YES" if p > p0 else "NO"
+        for o in take_sides("matchup", cfg, env, c, p, why):
+            p0_side = p0 if o["side"] == "YES" else 1 - p0
+            cost = o["p"] - o["edge"]                       # all-in cost per contract
+            # the matchup must create the edge: at the sportsbook line alone this side would not clear min edge
+            if o["side"] == favoured and p0_side - cost < cfg["min_edge"]:
+                out.append(o)
+    return out
+
+
+def hold_to_settle(sid):
+    """Strategies whose positions skip the global take-profit / stop-loss."""
+    return sid == "matchup" and bool(settings()["matchup"].get("hold_to_settle", 1))
+
+
 def run_lead_lag(cfg, env):
     r = leadlag.refresh(cfg, env["fee_take"])        # re-measures in the background when due
     out = []
@@ -677,7 +751,7 @@ def run_lead_lag(cfg, env):
 
 
 RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
-           "book_gap": run_book_gap, "lead_lag": run_lead_lag, "flow": run_flow,
+           "book_gap": run_book_gap, "lead_lag": run_lead_lag, "flow": run_flow, "matchup": run_matchup,
            "combo": run_combo}   # combo last: reuses flow reads
 
 

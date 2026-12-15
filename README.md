@@ -201,6 +201,20 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 | Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
 | Combined signals | Pools the model, sportsbook, Polymarket, calibrated-Kalshi and (optionally) order-flow probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
 
+### Personnel matchup (hold to settlement)
+
+`nflbet/model/matchup.py`, strategy `matchup` (off by default). From games already played it rates each unit: pass and rush offence against the opponent's pass and rush defence (EPA per play), sack rates, turnovers and pace. It also rates the starting QB's own form against the QBs behind the team's recent numbers, and the production of players ruled out (ESPN plus insider reports). A ridge regression, refit season by season on earlier seasons only, predicts how far the result will land from the sportsbook spread and total. Contracts are priced with the paper's line-conditional distribution at the sportsbook line, shifted by that predicted miss. The strategy buys only the side the matchup favours, only when the miss is at least the minimum gap, and only when the sportsbook line alone would not already show the edge. Its positions skip the global take-profit and stop-loss and ride to settlement; a rule set on the position itself still applies.
+
+Backtest (December 2026), all out of sample:
+
+| Test | Result |
+|---|---|
+| Predicted vs actual miss, 3,502 games 2014-2026 | correlation -0.02 (spread), -0.01 (total); ATS 47-53% at every threshold vs 52.4% break-even at -110 |
+| Stats-only margin vs closing line | MAE 10.3 vs 9.9; any blend of the two is worse than the line alone |
+| Kalshi prices, held to settlement, 2025-26 | -8.3% per $1 (600 contracts, 95 games, 2 h before kickoff); -15.3% (24 h) |
+
+The market already prices what these statistics know, so the strategy stays off. It is there to show its reasoning on live games and to be re-tested as seasons are added.
+
 ### Combined signals
 
 Each signal gives its own probability that the contract pays out:
