@@ -225,6 +225,8 @@ MIGRATIONS = [
     ("trade_orders", "signals", "TEXT"),       # JSON {model, books, poly, market, flow} for the side bought
     ("trade_orders", "entry_mid", "REAL"),     # Kalshi mid (YES) when placed
     ("trade_orders", "maker_fill", "REAL"),    # contracts of a taker order filled first as a maker (maker-first)
+    ("trade_orders", "taker_after", "TEXT"),   # maker-first opening order: when the unfilled rest may be taken
+    ("paper_orders", "taker_after", "TEXT"),
     ("predictions", "ats_close", "REAL"),      # closing consensus number for the picked ATS side
     ("predictions", "ats_clv", "REAL"),        # points of closing-line value
     ("predictions", "total_close", "REAL"),

@@ -31,6 +31,8 @@ def start_scheduler():
                   id="refresh", max_instances=1, coalesce=True)
     sched.add_job(ENGINE.cycle, "interval", seconds=Config.TRADING_INTERVAL_SECONDS,
                   id="trading", max_instances=1, coalesce=True)
+    sched.add_job(ENGINE.maker_tick, "interval", seconds=10, id="maker_first",   # maker-first wait over -> take?
+                  max_instances=1, coalesce=True)
     sched.add_job(refresh.pull_social, "interval", minutes=Config.SOCIAL_INTERVAL_MINUTES,
                   id="social", max_instances=1, coalesce=True)
     sched.add_job(refresh.retrain_lstm, "interval", hours=1, id="lstm", max_instances=1, coalesce=True,

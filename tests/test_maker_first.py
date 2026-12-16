@@ -1,0 +1,152 @@
+"""Opening orders rest as the maker first (at least 60 s), then take at the market only if still profitable after
+the taker fee; closing orders go at the market.
+
+    .venv\\Scripts\\python -m unittest discover tests
+"""
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nflbet import db  # noqa: E402
+from nflbet.config import Config  # noqa: E402
+from nflbet.trading import engine, markets, strategies  # noqa: E402
+
+KO = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=5)
+T = "KXNFLGAME-TEST-KC"
+
+
+def opp(p=0.60, side="YES"):
+    price = 0.50 if side == "YES" else 0.52
+    return {"game_id": "g1", "ticker": T, "kind": "game", "description": "KC to win", "side": side, "price": price,
+            "p": p, "ev": p / price - 1, "edge": p - price, "strategy": "ev_model", "why": "test", "mid": 0.49,
+            "book_side": "bid" if side == "YES" else "ask", "api_price": price if side == "YES" else 0.48,
+            "signals": None, "kickoff": KO.isoformat()}
+
+
+class MakerFirstTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(Config, "DB_PATH", Path(self.tmp.name) / "nfl.db")
+        self.patch.start()
+        db.init_db()
+        db.execute("INSERT INTO games(id, home, away, kickoff, status) VALUES('g1','KC','BUF',?,'pre')",
+                   (KO.isoformat(),))
+        self.e = engine.Engine()
+        self.e.games = {"g1": {"id": "g1", "home": "KC", "away": "BUF", "kickoff": KO.isoformat()}}
+        self.e.contracts = {T: {"ticker": T, "kind": "game", "team": "KC", "strike": None, "yes_bid": 0.48,
+                                "yes_ask": 0.50, "volume": 1000}}
+        self.e.save_settings(auto=True)
+        strategies.set_enabled("ev_model", True)
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def make_due(self):
+        past = (datetime.now(timezone.utc) - timedelta(seconds=1)).replace(microsecond=0).isoformat()
+        db.execute("UPDATE paper_orders SET taker_after=?", (past,))
+        db.execute("UPDATE trade_orders SET taker_after=? WHERE taker_after IS NOT NULL", (past,))
+
+    def test_wait_is_at_least_60s(self):
+        self.e.save_settings(maker_first_sec=0)
+        self.assertEqual(self.e.settings()["maker_first_sec"], 60)
+        self.e.update_limits({"maker_first_sec": "5000"})
+        self.assertEqual(self.e.settings()["maker_first_sec"], 600)
+
+    def test_paper_opening_rests_inside_spread(self):
+        rec = self.e.execute(opp(), 10, "auto")
+        self.assertEqual(rec["status"], "resting")
+        self.assertEqual(rec["order_type"], "make")
+        self.assertAlmostEqual(rec["price"], 0.49)            # one cent inside: bid 48 -> 49, ask 50
+        self.assertEqual(db.query("SELECT * FROM paper_positions"), [])
+        due = datetime.fromisoformat(rec["taker_after"]) - datetime.fromisoformat(rec["ts"])
+        self.assertGreaterEqual(due.total_seconds(), 60)
+        # not due yet: nothing happens
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(len(self.e.resting()), 1)
+
+    def test_paper_maker_fill_pays_maker_fee(self):
+        self.e.execute(opp(), 10, "auto")
+        self.e.contracts[T].update(yes_bid=0.47, yes_ask=0.49)    # the ask came down to our bid
+        self.e.fill_paper_orders()
+        pos = db.query("SELECT * FROM paper_positions")
+        self.assertEqual(len(pos), 1)
+        self.assertAlmostEqual(pos[0]["cost"], 4.90)
+        self.assertAlmostEqual(pos[0]["fees"], markets.fee(10, 0.49, self.e.fee_rates()[1]))
+
+    def test_unfilled_then_taken_when_still_profitable(self):
+        self.e.execute(opp(p=0.60), 10, "auto")
+        self.make_due()
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(self.e.resting(), [])
+        pos = db.query("SELECT * FROM paper_positions")
+        self.assertEqual(len(pos), 1)
+        self.assertAlmostEqual(pos[0]["cost"], 5.00)              # 10 at the 50c ask
+        self.assertAlmostEqual(pos[0]["fees"], markets.fee(10, 0.50, self.e.fee_rates()[0]))
+        rows = db.query("SELECT * FROM trade_orders ORDER BY id")
+        self.assertEqual([r["status"] for r in rows], ["cancelled", "filled"])
+        self.assertEqual(rows[1]["order_type"], "take")
+        self.assertEqual(rows[1]["strategy"], "ev_model")
+
+    def test_unfilled_not_taken_when_fee_kills_the_edge(self):
+        self.e.execute(opp(p=0.51), 10, "auto")       # 51% at 50c + 1.75c fee: negative after the taker fee
+        self.make_due()
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(db.query("SELECT * FROM paper_positions"), [])
+        rows = db.query("SELECT * FROM trade_orders")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("no taker step", rows[0]["error"])
+
+    def test_no_taker_with_auto_off(self):
+        self.e.execute(opp(p=0.70), 10, "auto")
+        self.e.save_settings(auto=False)
+        self.make_due()
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(db.query("SELECT * FROM paper_positions"), [])
+
+    def test_demo_post_only_then_partial_taker(self):
+        self.e.save_settings(mode="demo")
+        cl = mock.Mock()
+        cl.markets.return_value = {T: {"yes_bid_dollars": "0.48", "yes_ask_dollars": "0.50"}}
+        cl.create_order.side_effect = [({"order_id": "m1", "fill_count": 0, "status": "resting"}, "c1"),
+                                       ({"order_id": "t1", "fill_count": 6, "average_fill_price": "0.50",
+                                         "average_fee_paid": "0.0175"}, "c2")]
+        cl.get_order.return_value = {"status": "canceled", "fill_count": 4}
+        with mock.patch.object(self.e, "client", return_value=cl):
+            rec = self.e.execute(opp(p=0.60), 10, "auto")
+            self.assertEqual(rec["status"], "resting")
+            args, kw = cl.create_order.call_args
+            self.assertEqual(args[:4], (T, "bid", 10, 0.49))
+            self.assertTrue(kw["post_only"])
+            self.assertEqual(kw["time_in_force"], "good_till_canceled")
+            self.make_due()
+            self.e.run_maker_fallbacks(self.e.settings())
+        cl.cancel_order.assert_called_once_with("m1", T)
+        args, kw = cl.create_order.call_args
+        self.assertEqual(args[:4], (T, "bid", 6, 0.50))             # the 6 not filled as the maker, at the ask
+        self.assertEqual(kw["time_in_force"], "immediate_or_cancel")
+        rows = db.query("SELECT * FROM trade_orders ORDER BY id")
+        self.assertEqual((rows[0]["status"], rows[0]["maker_fill"]), ("partial", 4))
+        self.assertEqual((rows[1]["status"], rows[1]["fill_count"]), ("filled", 6))
+
+    def test_demo_close_goes_at_the_market(self):
+        self.e.save_settings(mode="demo")
+        cl = mock.Mock()
+        cl.create_order.return_value = ({"order_id": "x", "fill_count": 5, "average_fill_price": "0.46"}, "c")
+        with mock.patch.object(self.e, "client", return_value=cl):
+            rec = self.e.close_position({"ticker": T, "side": "YES", "count": 5, "game_id": "g1",
+                                         "book": {"yes_bid": 0.48, "yes_ask": 0.50}})
+        args, kw = cl.create_order.call_args
+        self.assertEqual(args[:4], (T, "ask", 5, 0.01))           # sell YES, sweeping the bids
+        self.assertTrue(kw["reduce_only"])
+        self.assertEqual(rec["status"], "filled")
+        self.assertAlmostEqual(rec["avg_price"], 0.46)
+
+
+if __name__ == "__main__":
+    unittest.main()

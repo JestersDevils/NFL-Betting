@@ -54,15 +54,19 @@ LIMITS = {
                    "The model is pre-game only, and prices just before settlement are where distortion and "
                    "manipulation concentrate (Dai, Jia & Yu, 2026). Resting maker orders are cancelled once inside "
                    "this window."),
-    "maker_first_sec": ("Demo/live: rest each opening order as a maker for this long before taking.",
-                        "Every new position first goes in as a post-only limit order one cent inside the spread "
-                        "(never above the price the strategy accepted), so it can only fill as the maker: maker fee "
-                        "(0.0175 vs 0.07) and no spread paid. After this many seconds the rest is cancelled and "
-                        "bought at the original taker price, only if that price is still there. Bürgi, Deng & Whelan "
-                        "find makers lose far less than takers on Kalshi; on 479 NFL games takers lost 5.0% and "
-                        "makers made 1.2%, money-weighted. Each order waits this long, so a cycle placing several "
-                        "orders takes longer. Paper mode fills at the touch as before; closing orders are unaffected. "
-                        "0 = take immediately."),
+    "maker_first_sec": ("Every opening order rests as a maker limit order for this long (at least 60 s) before any taker step.",
+                        "Every new position, from every strategy and from manual buys, first goes in as a post-only "
+                        "limit order one cent inside the spread (never above the price the strategy accepted), so it "
+                        "can only fill as the maker: no spread paid and the maker fee instead of the 0.07 taker fee. "
+                        "After this many seconds whatever is unfilled is cancelled and bought at the market, only if "
+                        "the strategy's probability (re-read now when it still lists the contract) still gives a "
+                        "positive expected profit after the taker fee at the current price; otherwise it is left. "
+                        "Nothing is taken after kickoff for pre-game strategies, with auto-trading off, the kill "
+                        "switch on, or the strategy / bet type switched off. The wait does not hold up other orders "
+                        "(it is checked every 10 s). Paper mode simulates the same: a resting order fills once the "
+                        "price reaches it. Closing orders never wait: they go at the market at once. Bürgi, Deng & "
+                        "Whelan find makers lose far less than takers on Kalshi; on 479 NFL games takers lost 5.0% "
+                        "and makers made 1.2%, money-weighted."),
     "max_stale_min": ("Model-based trades need a data refresh within this many minutes.",
                       "If the last full refresh (odds, injuries, weather) is older than this, strategies that use the "
                       "model or sportsbook prices stop trading. Model-free strategies still run."),
@@ -444,7 +448,7 @@ def sections():
                   "daily_loss_limit": "Daily loss limit ($)", "max_drawdown": "Max drawdown from peak ($)",
                   "max_positions_per_game": "Max positions per game", "max_spread": "Max bid/ask spread to take ($)",
                   "min_volume": "Min contract volume", "cutoff_min": "Stop trading before kickoff (min)",
-                  "maker_first_sec": "Try as maker first (seconds)",
+                  "maker_first_sec": "Rest opening orders as maker (seconds)",
                   "max_stale_min": "Max model staleness (min)", "paper_bankroll": "Paper bankroll ($)",
                   "kinds": "Markets", "exits": "Automatic exits (take profit / stop loss)",
                   "tp_type": "Take profit", "tp_value": "Take profit at + (% return)", "sl_type": "Stop loss",

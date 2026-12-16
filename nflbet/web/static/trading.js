@@ -147,7 +147,7 @@ function render(st) {
         (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
   // order log
   $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Note</th></tr>` +
-    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? " · maker" : ""}${o.maker_fill ? ` · ${Number(o.maker_fill).toFixed(0)} as maker` : ""}</span></td>
+    (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? (o.taker_after ? " · maker-first" : " · maker") : ""}${o.maker_fill ? ` · ${Number(o.maker_fill).toFixed(0)} as maker` : ""}</span></td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${o.count}</td>
       <td class="num">${cents(o.price)}</td><td class="num">${o.ev?.toFixed(3) ?? ""}</td>
       <td><span class="badge ${o.status === "filled" ? "good" : ["partial", "resting"].includes(o.status) ? "warn" : ["unfilled", "cancelled", "done"].includes(o.status) ? "neutral" : "bad"}">${esc(o.status)}</span></td>
@@ -308,8 +308,8 @@ document.addEventListener("click", async ev => {
     hideGame(); return;
   } else if (t.id === "close-all-btn") {
     const n = last.portfolio.positions.length, mode = last.settings.mode.toUpperCase();
-    if (!confirm(`${mode}: close ALL ${n} open positions now?\n\nAuto-trading will be turned off. Each position is exited at the best bid/ask` +
-                 (last.settings.mode === "paper" ? "." : `, accepting up to ${(last.settings.close_slippage * 100).toFixed(0)}¢ worse; anything that can't fill is left open and reported.`))) return;
+    if (!confirm(`${mode}: close ALL ${n} open positions now?\n\nAuto-trading will be turned off. Each position is exited at the market` +
+                 (last.settings.mode === "paper" ? " (the best bid/ask)." : ", sweeping the book; anything that can't fill is left open and reported."))) return;
     const r = await post("/trading/close-all");
     alert(r.ok ? `Closed ${r.closed} of ${r.results.length} positions` + (r.cancelled ? `, cancelled ${r.cancelled} resting orders` : "") +
                  (r.problems.length ? `.\nNot fully closed:\n` + r.problems.map(x => `${x.ticker}: ${x.status} ${x.error || ""}`).join("\n") : ".")
