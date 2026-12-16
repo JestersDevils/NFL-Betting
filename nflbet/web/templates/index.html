@@ -19,15 +19,39 @@
     <h1>{{ week_label(stype, week) if week else "No games loaded yet" }} {% if season %}<span class="muted">· {{ season }}</span>{% endif %}</h1>
     <div class="sub">Lines in home-team terms. Model = blend of sportsbooks, Kalshi, ESPN FPI, Elo (+ injuries, rest), expert picks, line movement and weather, priced with Dmochowski (2023) expected-profit rule.</div>
   </div>
-  <form class="inline" method="get" style="margin-left:auto">
-    <select name="wk" onchange="const [s,t,w]=this.value.split('-'); location='?season='+s+'&type='+t+'&week='+w;">
-      {% for w in weeks %}
-        <option value="{{ w.season }}-{{ w.season_type }}-{{ w.week }}" {{ 'selected' if w.season==season and w.season_type==stype and w.week==week }}>
-          {{ w.season }} · {{ week_label(w.season_type, w.week) }}</option>
-      {% endfor %}
+  <form class="inline" method="get" style="margin-left:auto; display:flex; gap:6px; align-items:center" id="week-form">
+    <select name="season" title="Season" onchange="this.form.submit()">
+      {% for y in seasons %}<option value="{{ y }}" {{ 'selected' if y == season }}>{{ y }}</option>{% endfor %}
     </select>
+    <select name="tw" title="Week" onchange="const [t,w]=this.value.split('-'); this.form.type.value=t; this.form.week.value=w; this.form.submit()">
+      {% for t, w in week_choices %}<option value="{{ t }}-{{ w }}" {{ 'selected' if t == stype and w == week }}>{{ week_label(t, w) }}</option>{% endfor %}
+    </select>
+    <input type="hidden" name="type" value="{{ stype }}"><input type="hidden" name="week" value="{{ week }}">
+    <select name="strategy" title="Show one strategy's view of every game" onchange="this.form.submit()">
+      <option value="">All information (no strategy)</option>
+      {% for k, name in strategy_list %}<option value="{{ k }}" {{ 'selected' if k == strategy }}>{{ name }}</option>{% endfor %}
+    </select>
+    <a class="btn secondary" href="{{ url_for('main.index', strategy=strategy) if strategy else url_for('main.index') }}" title="Back to the current week">This week</a>
   </form>
 </div>
+
+{% if cards and not loaded %}
+  <div class="card small muted">The app didn't load this week, so this shows the nflverse schedule: closing lines, results and weather.
+    Kalshi, ESPN, books by name, the main model and injuries appear for the weeks the app follows.</div>
+{% endif %}
+
+{% if ssum %}
+<div class="card">
+  <h2>{{ ssum.name }} <span class="muted small">{{ 'on' if ssum.enabled else 'off' }} · bet types: {{ ssum.kinds|join(', ') or 'none' }}{% if ssum.mode %} · {{ ssum.mode }} mode{% endif %}</span></h2>
+  <p class="small">{{ ssum.summary }}</p>
+  <div class="tiles">
+    <div class="tile"><div class="label">Buy candidates now</div><div class="value">{{ ssum.cands }}</div></div>
+    <div class="tile"><div class="label">Orders this week</div><div class="value">{{ ssum.orders }}</div><div class="note">{{ ssum.filled }} filled</div></div>
+    <div class="tile"><div class="label">Closed P&amp;L this week</div><div class="value"><span class="{{ 'ev-pos' if ssum.pnl > 0 else ('ev-neg' if ssum.pnl < 0 else '') }}">{{ '%+.2f'|format(ssum.pnl) }}</span></div><div class="note">{{ ssum.closed }} closed trades</div></div>
+  </div>
+  {% if ssum.week_note %}<p class="small">{{ ssum.week_note }}</p>{% endif %}
+</div>
+{% endif %}
 
 {% if not cards %}
   <div class="card">No games yet. Click <b>Refresh</b> (top right) to pull this week's schedule and lines. The first run takes ~1 minute.</div>
@@ -59,7 +83,7 @@
 <div class="card scroll">
   <table>
     <tr>
-      <th>Kickoff</th><th>Matchup (away @ home)</th><th>Home spread<br><span class="small">open → now</span></th>
+      <th>Kickoff</th><th>Matchup (away @ home)</th>{% if strategy %}<th style="min-width:260px">{{ ssum.name if ssum else 'Strategy' }}<br><span class="small">its call · buys now · orders · P&amp;L</span></th>{% endif %}<th>Home spread<br><span class="small">open → now</span></th>
       <th>Total<br><span class="small">open → now</span></th><th class="num">Books<br>home %</th><th class="num" title="Kalshi mid price, updated live every few seconds">Kalshi<br>home % <span class="kl-dot" title="live"></span></th>
       <th class="num">ESPN FPI<br>home %</th><th>Model pick</th><th>Fair line</th><th title="LSTM game model: winner, expected home spread, expected total">LSTM<br><span class="small">win · spread · total</span></th><th>Spread bet</th><th>Total bet</th><th>ML bet</th>
       <th>Weather</th><th>Key injuries</th><th>Result</th>
@@ -67,8 +91,15 @@
     {% for c in cards %}{% set p = c.pred %}
     <tr>
       <td class="muted small">{{ c.kickoff|et }}{% if c.status != 'pre' %}<br>{{ c.status_detail or '' }}{% endif %}</td>
-      <td class="matchup"><a href="{{ url_for('main.game', gid=c.id) }}">{{ c.away }} @ {{ c.home }}</a><br>
+      <td class="matchup">{% if c.linkable %}<a href="{{ url_for('main.game', gid=c.id) }}">{{ c.away }} @ {{ c.home }}</a>{% else %}{{ c.away }} @ {{ c.home }}{% endif %}<br>
         <span class="rec">{{ c.info.away_record or '' }} · {{ c.info.home_record or '' }}{% if c.n_experts %} · {{ c.n_experts }} expert picks{% endif %}</span></td>
+      {% if strategy %}{% set sv = c.strat or {} %}
+      <td class="small">{% for x in sv.calls or [] %}<div>{{ x }}</div>{% endfor %}
+        {% for x in sv.cands or [] %}<div><span class="badge win">buy</span> {{ x }}</div>{% endfor %}
+        {% for x in sv.orders or [] %}<div><span class="badge neutral">order</span> {{ x }}</div>{% endfor %}
+        {% if sv.pnl is not none %}<div>P&amp;L <b class="{{ 'ev-pos' if sv.pnl > 0 else ('ev-neg' if sv.pnl < 0 else '') }}">{{ '%+.2f'|format(sv.pnl) }}</b></div>{% endif %}
+        {% if not (sv.calls or sv.cands or sv.orders) and sv.pnl is none %}<span class="muted">nothing for this game</span>{% endif %}</td>
+      {% endif %}
       <td>{{ movement(c.open_spread, c.cons.home_spread) }}{% if c.cons.books and c.cons.source == 'odds_api' %}<br><span class="muted small">{{ c.cons.books }} books</span>{% endif %}</td>
       <td>{% if c.open_total is not none and c.cons.total is not none and c.open_total != c.cons.total %}<span class="muted small">{{ c.open_total }} →</span> <b class="{{ 'move-up' if c.cons.total > c.open_total else 'move-down' }}">{{ c.cons.total }}</b>{% else %}<b>{{ c.cons.total if c.cons.total is not none else '–' }}</b>{% endif %}</td>
       <td class="num">{{ c.cons.home_prob|pct }}</td>

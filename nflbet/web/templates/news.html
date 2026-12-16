@@ -2,7 +2,7 @@
 {% block title %}Insider news · NFL Lines Lab{% endblock %}
 {% block content %}
 <h1>Insider news</h1>
-<div class="sub">Posts from NFL insiders and news accounts on Bluesky{{ ' and X' if x_on else '' }}, newest first, tagged with the teams and players they mention.
+<div class="sub">Posts from NFL insiders and news accounts on Bluesky{{ ', X' if x_on else '' }}{{ ', Threads' if threads_on else '' }}, newest first, tagged with the teams and players they mention.
   <span class="badge warn">news</span> = availability language (out, questionable, injury, will start, signed…). A news post about a team playing in the next few hours pauses maker quotes on that game, like an official injury change.
   Pulled every {{ interval }} min{% if last %} · last pull {{ last|et }}{% endif %} · <a href="{{ url_for('main.settings') }}#social">accounts and X key in Settings</a>.</div>
 
@@ -21,7 +21,7 @@
     <tr><th>Posted (ET)</th><th>Account</th><th>Post</th><th>Teams</th><th>Game</th></tr>
     {% for p in posts %}<tr>
       <td class="small" style="white-space:nowrap">{{ p.ts|et }}</td>
-      <td class="small">{{ p.account }}<br><span class="muted">{{ 'Bluesky' if p.platform == 'bluesky' else 'X' }}{{ ' · repost' if p.repost }}</span></td>
+      <td class="small">{{ p.account }}<br><span class="muted">{{ {'bluesky': 'Bluesky', 'x': 'X', 'threads': 'Threads'}.get(p.platform, p.platform) }}{{ ' · repost' if p.repost }}</span></td>
       <td class="wrap">{% if p.is_news %}<span class="badge warn">news</span> {% endif %}{{ p.text }}
         {% if p.players %}<div class="small muted">Players: {{ p.players }}</div>{% endif %}
         {% if p.statuses %}<div class="small"><b>Model uses:</b> {{ p.statuses }}</div>{% endif %}

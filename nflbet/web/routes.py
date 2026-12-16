@@ -130,9 +130,20 @@ def index():
     season = request.args.get("season", type=int) or cw.get("season")
     stype = request.args.get("type", type=int) or cw.get("season_type")
     week = request.args.get("week", type=int) or cw.get("week")
+    from . import weekview
     games = db.query("SELECT * FROM games WHERE season=? AND season_type=? AND week=? ORDER BY kickoff, id",
                      (season, stype, week)) if season else []
-    cards = [game_card(g) for g in games]
+    nvs = weekview.nflverse_games(season, stype, week) if season else []
+    if games:
+        by_espn = {g.get("espn"): g for g in nvs}
+        cards = [{**game_card(g), "linkable": True, "nv": by_espn.get(g["id"])} for g in games]
+    else:       # a week the app never loaded: the nflverse schedule, lines and results
+        cards = [weekview.lite_card(g) for g in nvs]
+    from ..trading import strategies
+    sid = request.args.get("strategy") if request.args.get("strategy") in strategies.STRATEGIES else None
+    sview, ssum = weekview.strategy_view(sid, cards, season, stype, week) if sid and cards else ({}, None)
+    for c in cards:
+        c["strat"] = sview.get(c["id"])
     bets = []
     for c in cards:
         p = c["pred"]
@@ -145,7 +156,9 @@ def index():
                              "point": p.get(f"{key}_point"), "price": p[f"{key}_price"], "book": p[f"{key}_book"]})
     bets.sort(key=lambda b: -b["ev"])
     return render_template("index.html", cards=cards, bets=bets, season=season, stype=stype, week=week,
-                           weeks=available_weeks())
+                           seasons=weekview.seasons(), week_choices=weekview.WEEK_CHOICES, loaded=bool(games),
+                           strategy=sid, ssum=ssum,
+                           strategy_list=[(k, v["name"]) for k, v in strategies.STRATEGIES.items()])
 
 
 @bp.route("/game/<gid>")
@@ -313,7 +326,8 @@ def settings():
     return render_template("settings.html", odds_tail=Config.ODDS_API_KEY[-4:] if Config.ODDS_API_KEY else None,
                            usage=db.get_meta("odds_api_usage") or {}, kalshi=[_kalshi_status(e) for e in ENVS],
                            trading=trading, tmode=mode, allow_live=Config.KALSHI_ALLOW_LIVE, cfg=Config,
-                           key_dir=str(KEY_DIR), social_accounts=_social_text(), x_error=db.get_meta("x_error"))
+                           key_dir=str(KEY_DIR), social_accounts=_social_text(), x_error=db.get_meta("x_error"),
+                           threads_error=db.get_meta("threads_error"))
 
 
 # ------------------------------------------------------------------ tuning (model + strategies)
@@ -616,7 +630,7 @@ def news_page():
     games = {g["id"]: g for g in db.query(f"SELECT id, home, away FROM games WHERE id IN ({','.join('?' * len(gids))})",
                                           tuple(gids))} if gids else {}
     return render_template("news.html", posts=posts, games=games, teams=list(TEAMS), team=team, hours=hours,
-                           news_only=news_only, x_on=social.x_enabled(),
+                           news_only=news_only, x_on=social.x_enabled(), threads_on=social.threads_enabled(),
                            interval=Config.SOCIAL_INTERVAL_MINUTES, last=db.get_meta("last_social_pull"))
 
 
@@ -635,6 +649,15 @@ def set_social():
     from ..sources import social
     tok = request.form.get("x_token", "").strip()
     key, secret = request.form.get("x_key", "").strip(), request.form.get("x_secret", "").strip()
+    th = request.form.get("threads_token", "").strip()
+    if request.form.get("threads_clear"):
+        Config.set_env("THREADS_ACCESS_TOKEN", "")
+        db.set_meta("threads_error", "")
+        flash("Threads access token removed.")
+    elif th:
+        Config.set_env("THREADS_ACCESS_TOKEN", th)
+        db.set_meta("last_threads_pull", None)
+        flash("Threads access token saved to .env. The next insider pull reads Threads.")
     if request.form.get("x_clear"):
         for name in ("X_BEARER_TOKEN", "X_API_KEY", "X_API_SECRET"):
             Config.set_env(name, "")

@@ -393,8 +393,17 @@ SETTINGS = {
                 "'credits depleted' and the Settings page says so. X has no free read access: reads are "
                 "billed by X, so the app asks for at most 10 posts per account per pull and only posts newer than "
                 "the last one seen. Without a token only Bluesky is read. Saved to the local .env file only."),
-    "social_accounts": ("Accounts to follow: name | X handle | Bluesky handle.",
-                        "Leave a handle blank to skip that platform. Bluesky handles look like name.bsky.social or a "
+    "threads_token": ("Threads access token, to read the insiders' Threads posts.",
+                      "Create a Meta app at developers.facebook.com with the Threads use case and the permissions "
+                      "threads_basic and threads_profile_discovery, then generate a user access token (long-lived "
+                      "tokens last 60 days; paste a new one when the Settings page says it expired). Meta must grant "
+                      "the app advanced access before other people's public profiles can be read: with standard "
+                      "access only Meta's own accounts are. Only public profiles with at least 100 followers are "
+                      "returned, and Meta allows 1,000 requests a day, so each account is read at most every 15 "
+                      "minutes (8 accounts = about 770 a day). Saved to the local .env file only."),
+    "social_accounts": ("Accounts to follow: name | X handle | Bluesky handle | Threads handle.",
+                        "Leave a handle blank to skip that platform. Threads handles are the Instagram usernames; "
+                        "without a fourth field the X handle is used for Threads. Bluesky handles look like name.bsky.social or a "
                         "domain (32beatwriters.com). On 2026-12-13 Rapoport and 32BeatWriters posted on Bluesky; "
                         "Schefter, PFF, MySportsUpdate and NFLBet had accounts there but post on X only."),
     "odds_key": ("Your The Odds API key, for sportsbook lines.", "Free tier: 500 credits a month."),
@@ -465,7 +474,7 @@ def sections():
         out.append({"id": f"model-{gid}", "title": f"Model: {title}", "where": "Tuning page → Model tuning",
                     "intro": intro, "items": items})
     set_labels = {"mode": "Trading mode", "key_id": "Kalshi API key ID", "private_key": "Kalshi private key",
-                  "odds_key": "The Odds API key", "x_token": "X API key / secret / bearer token", "social_accounts": "Insider accounts", "regions": "Odds API regions", "interval": "Pull odds every (minutes)"}
+                  "odds_key": "The Odds API key", "x_token": "X API key / secret / bearer token", "threads_token": "Threads access token", "social_accounts": "Insider accounts", "regions": "Odds API regions", "interval": "Pull odds every (minutes)"}
     out.append({"id": "settings", "title": "Settings page", "where": "Settings", "intro": "",
                 "items": [{"anchor": anchor("settings", k), "label": set_labels[k], "default": None,
                            "tip": v[0], "detail": v[1]} for k, v in SETTINGS.items()]})

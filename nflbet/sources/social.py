@@ -1,8 +1,13 @@
-"""Posts from NFL insiders and news accounts on Bluesky and X (Twitter).
+"""Posts from NFL insiders and news accounts on Bluesky, X (Twitter) and Threads.
 
 Bluesky: the public AppView API, no key needed (app.bsky.feed.getAuthorFeed).
 X: the official API v2, only when an X API bearer token is saved in Settings (X has no free read access;
-   reads are billed by X per post). Threads: Meta's API only reads your own posts, so it is not polled.
+   reads are billed by X per post).
+Threads: Meta's Threads API profile discovery (GET /profile_posts?username=), only when a Threads access token is
+   saved in Settings. The token's app needs the threads_basic and threads_profile_discovery permissions, and Meta
+   must grant advanced access before other people's public profiles can be read (standard access only reaches
+   Meta's own accounts). Only public profiles with 100+ followers; 1,000 requests a day, so each account is read
+   at most every THREADS_MIN_INTERVAL minutes.
 
 Each new post is tagged with the teams it mentions (team names, nicknames, hashtags, and player names from
 the current rosters and injury reports) and flagged when it reads like injury / availability news. A flagged
@@ -28,20 +33,24 @@ log = logging.getLogger("nflbet")
 
 BSKY = "https://public.api.bsky.app/xrpc/"
 XAPI = "https://api.x.com/2/"
+THREADS = "https://graph.threads.net/v1.0/"
+THREADS_MIN_INTERVAL = 15   # minutes between Threads pulls (Meta allows 1,000 requests a day per user)
 META_KEY = "social_accounts"
 X_MIN_INTERVAL = 15     # minutes between X pulls (X bills every post read)
 
-# name, X handle, Bluesky handle. Bluesky handles were checked on 2026-12-13: Rapoport and 32BeatWriters post
-# there; Schefter, PFF, MySportsUpdate and NFLBet have accounts but have not posted in a long time (X only).
+# name, X handle, Bluesky handle, Threads handle. Bluesky handles were checked on 2026-12-13: Rapoport and
+# 32BeatWriters post there; Schefter, PFF, MySportsUpdate and NFLBet have accounts but have not posted in a long
+# time (X only). Threads handles are the Instagram usernames, assumed to match the X handles (not checked: the
+# API needs a token); a handle Threads doesn't know is reported on the Settings page and can be edited there.
 DEFAULT_ACCOUNTS = [
-    {"name": "Ian Rapoport", "x": "RapSheet", "bluesky": "rapsheet.bsky.social"},
-    {"name": "Adam Schefter", "x": "AdamSchefter", "bluesky": "adamschefter.bsky.social"},
-    {"name": "32BeatWriters", "x": "32BeatWriters", "bluesky": "32beatwriters.com"},
-    {"name": "PFF", "x": "PFF", "bluesky": "profootballfocus.bsky.social"},
-    {"name": "MySportsUpdate", "x": "MySportsUpdate", "bluesky": "mysportsupdate.bsky.social"},
-    {"name": "ProFootballChase", "x": "ProFootballChase", "bluesky": ""},
-    {"name": "NFLBet", "x": "NFLBet", "bluesky": "nflbet.bsky.social"},
-    {"name": "NFL News Reposter (bot)", "x": "", "bluesky": "nflnewsreposterbot.bsky.social"},
+    {"name": "Ian Rapoport", "x": "RapSheet", "bluesky": "rapsheet.bsky.social", "threads": "rapsheet"},
+    {"name": "Adam Schefter", "x": "AdamSchefter", "bluesky": "adamschefter.bsky.social", "threads": "adamschefter"},
+    {"name": "32BeatWriters", "x": "32BeatWriters", "bluesky": "32beatwriters.com", "threads": "32beatwriters"},
+    {"name": "PFF", "x": "PFF", "bluesky": "profootballfocus.bsky.social", "threads": "pff"},
+    {"name": "MySportsUpdate", "x": "MySportsUpdate", "bluesky": "mysportsupdate.bsky.social", "threads": "mysportsupdate"},
+    {"name": "ProFootballChase", "x": "ProFootballChase", "bluesky": "", "threads": "profootballchase"},
+    {"name": "NFLBet", "x": "NFLBet", "bluesky": "nflbet.bsky.social", "threads": "nflbet"},
+    {"name": "NFL News Reposter (bot)", "x": "", "bluesky": "nflnewsreposterbot.bsky.social", "threads": ""},
 ]
 
 # availability / status language (what moves a line); "questionable" etc. on their own count
@@ -58,27 +67,36 @@ NAME_RE = re.compile(r"\b([A-Z][a-zA-Z.'\-]+(?:[ \u00a0]+[A-Z][a-zA-Z.'\-]+){1,5
 # ---------------------------------------------------------------- accounts
 def accounts():
     got = db.get_meta(META_KEY)
-    return got if isinstance(got, list) and got else [dict(a) for a in DEFAULT_ACCOUNTS]
+    out = got if isinstance(got, list) and got else [dict(a) for a in DEFAULT_ACCOUNTS]
+    for a in out:       # lists saved before Threads: follow the same person there under the X handle
+        if "threads" not in a:
+            a["threads"] = (a.get("x") or "").lower()
+    return out
 
 
 def save_accounts(text):
-    """One account per line: name | X handle | Bluesky handle (either handle may be blank)."""
+    """One account per line: name | X handle | Bluesky handle | Threads handle (any handle may be blank;
+    a line with three fields keeps the X handle for Threads)."""
     out = []
     for line in (text or "").splitlines():
         parts = [p.strip().lstrip("@") for p in line.split("|")]
         if not any(parts):
             continue
-        parts += [""] * (3 - len(parts))
-        name, x, bs = parts[:3]
-        if not (x or bs):
+        has_threads = len(parts) >= 4
+        parts += [""] * (4 - len(parts))
+        name, x, bs, th = parts[:4]
+        if not has_threads:
+            th = x.lower()
+        if not (x or bs or th):
             continue
-        out.append({"name": name or x or bs, "x": x, "bluesky": bs})
+        out.append({"name": name or x or bs or th, "x": x, "bluesky": bs, "threads": th})
     db.set_meta(META_KEY, out)
     return out
 
 
 def accounts_text():
-    return "\n".join(f"{a['name']} | {a.get('x') or ''} | {a.get('bluesky') or ''}" for a in accounts())
+    return "\n".join(f"{a['name']} | {a.get('x') or ''} | {a.get('bluesky') or ''} | {a.get('threads') or ''}"
+                     for a in accounts())
 
 
 # ---------------------------------------------------------------- fetch
@@ -155,6 +173,67 @@ def fetch_x(handle):
         s[uid] = newest
         db.set_meta("x_since_ids", s)
     return out
+
+
+def threads_enabled():
+    return bool(Config.THREADS_ACCESS_TOKEN)
+
+
+def fetch_threads(handle, limit=10):
+    """A public Threads profile's newest posts (Threads API profile discovery)."""
+    since = (db.get_meta("threads_since") or {}).get(handle.lower())
+    params = {"username": handle, "limit": limit, "access_token": Config.THREADS_ACCESS_TOKEN,
+              "fields": "id,text,timestamp,permalink,username,media_type,is_quote_post,reposted_post"}
+    if since:
+        params["since"] = since
+    d = _threads_get("profile_posts", params)
+    out, newest = [], since
+    for t in d.get("data") or []:
+        text = t.get("text") or ""
+        if not text or not t.get("id"):
+            continue
+        ts = t.get("timestamp")
+        out.append({"id": "threads:" + t["id"], "platform": "threads", "handle": handle,
+                    "author": t.get("username") or handle, "ts": _iso(ts), "text": text,
+                    "repost": int(bool(t.get("reposted_post")) or t.get("media_type") == "REPOST_FACADE"),
+                    "url": t.get("permalink") or f"https://www.threads.com/@{handle}"})
+        try:
+            stamp = int(datetime.fromisoformat(_iso(ts).replace("Z", "+00:00")).timestamp())
+            newest = max(newest or 0, stamp + 1)
+        except (TypeError, ValueError):
+            pass
+    if newest and newest != since:
+        s = db.get_meta("threads_since") or {}
+        s[handle.lower()] = newest
+        db.set_meta("threads_since", s)
+    return out
+
+
+class ThreadsError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(f"HTTP {status}, Threads error {code}: {message}")
+        self.status, self.code = status, code
+
+
+def _threads_get(path, params):
+    """GET from the Threads API. Errors carry Meta's error code and message only: never the URL, which holds
+    the access token."""
+    from ..http import SESSION
+    r = SESSION.get(THREADS + path, params=params, timeout=20)
+    if r.status_code != 200:
+        try:
+            err = r.json().get("error") or {}
+        except ValueError:
+            err = {}
+        raise ThreadsError(r.status_code, err.get("code"), (err.get("message") or r.reason or "")[:200])
+    return r.json()
+
+
+def _iso(ts):
+    """Threads timestamps look like 2026-12-15T18:04:05+0000; make them ISO 8601 with a colon."""
+    if ts and re.search(r"[+-]\d{4}$", ts):
+        ts = ts[:-2] + ":" + ts[-2:]
+    return ts
 
 
 # ---------------------------------------------------------------- tagging
@@ -325,8 +404,12 @@ def pull():
     fresh = datetime.now(timezone.utc) - timedelta(hours=3)
     new = errs = 0
     changed = set()
-    x_err = ""
-    n_bs = n_x = 0
+    x_err = th_err = ""
+    n_bs = n_x = n_th = 0
+    th_missing = []
+    last_th = db.get_meta("last_threads_pull")
+    th_due = threads_enabled() and (not last_th or datetime.now(timezone.utc) - datetime.fromisoformat(last_th)
+                                                   >= timedelta(minutes=THREADS_MIN_INTERVAL))
     last_x = db.get_meta("last_x_pull")
     x_due = x_enabled() and (not last_x or datetime.now(timezone.utc) - datetime.fromisoformat(last_x)
                                              >= timedelta(minutes=X_MIN_INTERVAL))
@@ -351,6 +434,26 @@ def pull():
                     x_err = f"X refused the credentials ({e})"
                 else:
                     errs += 1
+        if a.get("threads") and th_due and not th_err:
+            n_th += 1
+            try:
+                posts += fetch_threads(a["threads"])
+            except ThreadsError as e:
+                log.info("threads %s: %s", a["threads"], e)
+                if e.code == 190 or e.status == 401:
+                    th_err = "Threads refused the access token (expired or invalid; long-lived tokens last 60 days)"
+                elif e.code in (10, 200) or (e.code or 0) in range(200, 300) or e.status == 403:
+                    th_err = ("Threads refused: the app needs threads_profile_discovery with advanced access "
+                              "(standard access only reads Meta's own accounts)")
+                elif e.code in (4, 17, 32, 613):
+                    th_err = "Threads rate limit reached (1,000 requests a day); trying again later"
+                elif e.status in (400, 404):
+                    th_missing.append(a["threads"])     # unknown, private or under 100 followers
+                else:
+                    errs += 1
+            except Exception as e:  # noqa: BLE001
+                log.info("threads %s: %s", a["threads"], type(e).__name__)
+                errs += 1
         for p in posts:
             if p["id"] in have:
                 continue
@@ -385,11 +488,16 @@ def pull():
     db.set_meta("last_social_pull", now)
     if x_due:
         db.set_meta("last_x_pull", now)
-    where = f"{n_bs} Bluesky" + (f", {n_x} X" if n_x else ", X not due" if x_enabled() else ", X off (no API token)")
+    if th_due:
+        db.set_meta("last_threads_pull", now)
+        db.set_meta("threads_error", th_err or (f"Threads profiles not found or not public (100+ followers): "
+                                                f"{', '.join(th_missing)}" if th_missing else ""))
+    where = f"{n_bs} Bluesky" + (f", {n_x} X" if n_x else ", X not due" if x_enabled() else ", X off (no API token)") \
+        + (f", {n_th} Threads" if n_th else ", Threads not due" if threads_enabled() else ", Threads off (no token)")
     global LAST_CHANGED
     LAST_CHANGED = changed
     db.set_meta("x_error", x_err if x_due else db.get_meta("x_error"))
-    return ((x_err + ". ") if x_err else "") + (f"{new} new posts from {where} accounts" + (f"; {len(changed)} games with player status reports" if changed else "")
+    return ((x_err + ". ") if x_err else "") + ((th_err + ". ") if th_err else "") + (f"{new} new posts from {where} accounts" + (f"; {len(changed)} games with player status reports" if changed else "")
             + (f"; {errs} fetch errors" if errs else ""))
 
 

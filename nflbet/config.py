@@ -54,6 +54,7 @@ class Config:
     KALSHI_WS_URL = os.getenv("KALSHI_WS_URL", "").strip()   # override the feed websocket (default: by trading mode)
     X_BEARER_TOKEN = os.getenv("X_BEARER_TOKEN", "").strip()       # X API v2 (optional; X bills reads)
     X_API_KEY = os.getenv("X_API_KEY", "").strip()                 # X consumer key + secret -> bearer token
+    THREADS_ACCESS_TOKEN = os.getenv("THREADS_ACCESS_TOKEN", "").strip()   # Threads API (profile discovery)
     X_API_SECRET = os.getenv("X_API_SECRET", "").strip()
     SOCIAL_INTERVAL_MINUTES = _int("SOCIAL_INTERVAL_MINUTES", 5)   # Bluesky / X insider feed
 
