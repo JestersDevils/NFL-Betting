@@ -134,6 +134,65 @@ class MakerFirstTest(unittest.TestCase):
         self.assertEqual((rows[0]["status"], rows[0]["maker_fill"]), ("partial", 4))
         self.assertEqual((rows[1]["status"], rows[1]["fill_count"]), ("filled", 6))
 
+    def scanned(self, p, side="YES", min_ev=0.03, min_edge=0.03):
+        o = {**opp(p=p, side=side), "min_ev": min_ev, "min_edge": min_edge}
+        self.e.opps = [o]
+
+    def test_signal_unchanged_keeps_order(self):
+        self.e.execute(opp(p=0.60), 10, "auto")
+        self.scanned(0.58)                     # still clears 3% EV / 3c edge at the 49c resting price
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(len(self.e.resting()), 1)
+
+    def test_signal_change_cancels_before_fill(self):
+        self.e.execute(opp(p=0.60), 10, "auto")
+        self.scanned(0.50)                     # the model moved: no longer worth 49c
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(self.e.resting(), [])
+        rows = db.query("SELECT * FROM trade_orders")
+        self.assertEqual(len(rows), 1)         # cancelled, and no taker order follows
+        self.assertEqual(rows[0]["status"], "cancelled")
+        self.assertIn("cancelled before a fill", rows[0]["error"])
+
+    def test_signal_flip_to_other_side_cancels(self):
+        self.e.execute(opp(p=0.60), 10, "auto")
+        self.scanned(0.60, side="NO")          # strategy now lists only the NO side
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(self.e.resting(), [])
+        self.assertIn("other side", db.query("SELECT error FROM trade_orders")[0]["error"])
+
+    def test_no_cancel_when_strategy_errored(self):
+        self.e.execute(opp(p=0.60), 10, "auto")
+        self.scanned(0.40)
+        self.e.strategy_errors = {"ev_model": "boom"}
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(len(self.e.resting()), 1)
+
+    def test_inplay_model_flip_cancels(self):
+        o = {**opp(p=0.60), "strategy": "inplay"}
+        self.e.execute(o, 10, "auto")
+        db.set_meta("inplay_live", {"games": [{"contracts": [
+            {"ticker": T, "models": {"inplay": {"p": 0.30, "action": "open", "side": "NO"}}}]}]})
+        self.e.run_maker_fallbacks(self.e.settings())
+        self.assertEqual(self.e.resting(), [])
+
+    def test_order_log_final_pnl(self):
+        self.e.execute(opp(p=0.60), 6, "auto", maker_first=False)        # 6 at 50c
+        self.e.execute(opp(p=0.60), 4, "manual", maker_first=False)      # 4 more, same position
+        port = self.e.portfolio()
+        rows = self.e.orders_with_pnl("paper", self.e.closed_trades(), port)
+        self.assertEqual({r["pnl_role"] for r in rows}, {"open"})
+        self.e.contracts[T].update(yes_bid=0.60, yes_ask=0.62)
+        self.e.close_position(port["positions"][0], "take-profit")
+        closed = self.e.closed_trades()
+        self.assertEqual(len(closed), 1)
+        rows = {r["source"]: r for r in self.e.orders_with_pnl("paper", closed, self.e.portfolio())}
+        total = closed[0]["pnl"]
+        self.assertAlmostEqual(rows["take-profit"]["pnl"], total)
+        self.assertEqual(rows["take-profit"]["pnl_role"], "close")
+        self.assertAlmostEqual(rows["auto"]["pnl"], total * 0.6)
+        self.assertAlmostEqual(rows["manual"]["pnl"], total * 0.4)
+
     def test_demo_close_goes_at_the_market(self):
         self.e.save_settings(mode="demo")
         cl = mock.Mock()

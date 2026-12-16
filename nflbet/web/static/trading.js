@@ -146,13 +146,13 @@ function render(st) {
         <td class="num">${k.clv_n ? pct(k.clv_pos) + ` <span class="muted small">n=${k.clv_n}</span>` : "–"}</td>` +
         (s.mode === "paper" ? `<td class="num">${k.open ?? 0}</td><td class="num">${k.closed ?? 0}</td><td class="num ${cls(k.pnl)}">${k.closed ? smoney(k.pnl) : "–"}</td><td class="num">${k.roi != null ? pct(k.roi) : "–"}</td>` : "") + `</tr>`; }).join("");
   // order log
-  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th>Note</th></tr>` +
+  $("log-table").innerHTML = `<tr><th>Time</th><th>Mode</th><th>Source</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">EV</th><th>Status</th><th class="num">Filled</th><th class="num">Fees</th><th class="num" title="Closing-line value: Kalshi mid of the bought side at kickoff minus price paid">CLV</th><th class="num" title="Final P/L of the closed trade, fees included. Opening orders show their share (by contracts filled); the order that closed the position shows the whole trade.">P/L</th><th>Note</th></tr>` +
     (st.orders.length ? st.orders.map(o => `<tr><td class="small">${fmtTime(o.ts)}</td><td>${esc(o.mode)}</td><td>${esc(o.source)}<br><span class="muted small">${esc(SNAME[o.strategy] || "")}${o.order_type === "make" ? (o.taker_after ? " · maker-first" : " · maker") : ""}${o.maker_fill ? ` · ${Number(o.maker_fill).toFixed(0)} as maker` : ""}</span></td>
       <td>${esc(o.description)}<br><span class="muted small">${esc(o.ticker)}</span></td><td>${esc(o.side)}</td><td class="num">${o.count}</td>
       <td class="num">${cents(o.price)}</td><td class="num">${o.ev?.toFixed(3) ?? ""}</td>
       <td><span class="badge ${o.status === "filled" ? "good" : ["partial", "resting"].includes(o.status) ? "warn" : ["unfilled", "cancelled", "done"].includes(o.status) ? "neutral" : "bad"}">${esc(o.status)}</span></td>
-      <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="num ${cls(o.clv)}">${o.clv != null ? (o.clv * 100).toFixed(1) + "¢" : ""}</td><td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
-      : `<tr><td colspan="13" class="muted">No orders yet in this mode.</td></tr>`);
+      <td class="num">${o.fill_count ?? ""}</td><td class="num">${o.fees != null ? money(o.fees) : ""}</td><td class="num ${cls(o.clv)}">${o.clv != null ? (o.clv * 100).toFixed(1) + "¢" : ""}</td>${orderPnl(o)}<td class="wrap small">${esc(o.error || "")}</td></tr>`).join("")
+      : `<tr><td colspan="14" class="muted">No orders yet in this mode.</td></tr>`);
 
   renderClosed(st.closed || []);
 
@@ -172,6 +172,15 @@ function render(st) {
 const HOW = { "take-profit": "take profit", "stop-loss": "stop loss", "close-all": "close all", close: "closed by hand",
               sold: "sold", "settled won": "settled · won", "settled lost": "settled · lost" };
 function howText(h) { return (h || "").split(" + ").map(x => HOW[x] || x).join(" → "); }
+function orderPnl(o) {
+  if (o.pnl_role === "open") return `<td class="num muted small">open</td>`;
+  if (o.pnl == null) return `<td class="num"></td>`;
+  const tip = `Trade P/L ${smoney(o.trade_pnl)}${o.trade_how ? " · " + o.trade_how : ""}`;
+  return o.pnl_role === "close"
+    ? `<td class="num ${cls(o.pnl)}" title="${esc(tip)}"><b>${smoney(o.pnl)}</b><br><span class="muted small">trade</span></td>`
+    : `<td class="num ${cls(o.pnl)}" title="${esc(tip)}">${smoney(o.pnl)}${Math.abs(o.pnl - o.trade_pnl) > 0.005 ? `<br><span class="muted small">of ${smoney(o.trade_pnl)}</span>` : ""}</td>`;
+}
+
 function renderClosed(rows) {
   const n = rows.length, wins = rows.filter(r => r.pnl > 0).length;
   const tot = rows.reduce((a, r) => a + (r.pnl || 0), 0);

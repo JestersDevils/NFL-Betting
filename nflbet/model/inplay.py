@@ -319,8 +319,13 @@ def _draws(n):
 def mc_probs(params, hs, as_, specs, n=MC_DRAWS, chunk=1500):
     """Monte Carlo of the rest of each game. specs: list per state of [(kind, sign, strike), ...] where kind is
     'game' (home team wins if sign=+1, away if -1), 'spread' (team margin > strike; sign +1 home / -1 away) or
-    'total' (total > strike). Returns a list of probability arrays, one per state, in spec order."""
+    'total' (total > strike). Returns a list of probability arrays, one per state, in spec order.
+    Large batches (the backtest) run on the GPU when one is available (gpu.py); live calls are small and stay here."""
     mu_h, mu_a, sd_h, sd_a, rho = params
+    if len(mu_h) * n >= GPU_MC_MIN:
+        from . import gpu
+        if gpu.on():
+            return _mc_probs_gpu(params, hs, as_, specs, n)
     z1, z2 = _draws(n)
     out = []
     for a in range(0, len(mu_h), chunk):
@@ -344,19 +349,63 @@ def mc_probs(params, hs, as_, specs, n=MC_DRAWS, chunk=1500):
     return out
 
 
+GPU_MC_MIN = 500_000          # states x draws above which mc_probs uses the GPU
+
+
+def _mc_probs_gpu(params, hs, as_, specs, n, chunk=400):
+    """mc_probs on the GPU: the same common random draws and rounding, every contract evaluated at once."""
+    from . import gpu
+    t, dev = gpu.torch(), gpu.device()
+    f = dict(dtype=t.float64, device=dev)
+    z1, z2 = (t.tensor(z, **f)[None, :] for z in _draws(n))
+    mu_h, mu_a, sd_h, sd_a, rho = (t.tensor(np.asarray(v, dtype=float), **f) for v in params)
+    hs_t, as_t = t.tensor(np.asarray(hs, dtype=float), **f), t.tensor(np.asarray(as_, dtype=float), **f)
+    sidx, total, sign, strike = [], [], [], []
+    for i, sp in enumerate(specs):
+        for kind, sg, k in sp:
+            sidx.append(i)
+            total.append(kind == "total")
+            sign.append(1.0 if kind == "total" else float(sg))
+            strike.append(0.0 if kind == "game" else float(k))
+    sidx = np.asarray(sidx, dtype=np.int64)
+    total_t, sign_t, strike_t = t.tensor(total, device=dev), t.tensor(sign, **f), t.tensor(strike, **f)
+    probs = np.empty(len(sidx))
+    for a in range(0, len(mu_h), chunk):
+        b = min(a + chunk, len(mu_h))
+        lo, hi = np.searchsorted(sidx, a), np.searchsorted(sidx, b)
+        if lo == hi:
+            continue
+        r = rho[a:b, None]
+        e2 = r * z1 + t.sqrt(1 - r ** 2) * z2
+        rh = t.clamp(t.round(mu_h[a:b, None] + sd_h[a:b, None] * z1), min=0)
+        ra = t.clamp(t.round(mu_a[a:b, None] + sd_a[a:b, None] * e2), min=0)
+        fm = (hs_t[a:b, None] + rh) - (as_t[a:b, None] + ra)
+        ft = (hs_t[a:b, None] + rh) + (as_t[a:b, None] + ra)
+        li = t.tensor(sidx[lo:hi] - a, device=dev)
+        v = t.where(total_t[lo:hi, None], ft[li], sign_t[lo:hi, None] * fm[li])
+        probs[lo:hi] = (v > strike_t[lo:hi, None]).to(t.float64).mean(1).cpu().numpy()
+    out, k = [], 0
+    for sp in specs:
+        out.append(probs[k:k + len(sp)])
+        k += len(sp)
+    return out
+
+
 def train_state(last_season, epochs=6, log_fn=print):
     """Fit the state network on every snap from PBP_FIRST to last_season (bivariate Gaussian likelihood)."""
-    import torch
+    from . import gpu
+    torch, dev = gpu.torch(), gpu.device()
     X, Y = _pbp_xy(range(PBP_FIRST, last_season + 1))
     rng = np.random.default_rng(0)
     order = rng.permutation(len(X))
     n_val = len(X) // 20
     va, tr = order[:n_val], order[n_val:]
     mean, std = X[tr].mean(0), X[tr].std(0) + 1e-6
-    xt = torch.tensor((X - mean) / std, dtype=torch.float32)
-    yt = torch.tensor(Y / 10, dtype=torch.float32)
+    xt = torch.tensor((X - mean) / std, dtype=torch.float32, device=dev)
+    yt = torch.tensor(Y / 10, dtype=torch.float32, device=dev)
+    log_fn(f"state network on {gpu.describe()}")
     torch.manual_seed(0)
-    net = _mlp(X.shape[1], [64, 64], 5)
+    net = _mlp(X.shape[1], [64, 64], 5).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
 
     def nll(out, y):
@@ -370,13 +419,13 @@ def train_state(last_season, epochs=6, log_fn=print):
     best, best_v = None, np.inf
     for ep in range(epochs):
         net.train()
-        for ix in torch.tensor(tr)[torch.randperm(len(tr))].split(2048):
+        for ix in torch.tensor(tr, device=dev)[torch.randperm(len(tr), device=dev)].split(2048):
             opt.zero_grad()
             nll(net(xt[ix]), yt[ix]).backward()
             opt.step()
         net.eval()
         with torch.inference_mode():
-            v = nll(net(xt[va]), yt[va]).item()
+            v = nll(net(xt[torch.tensor(va, device=dev)]), yt[torch.tensor(va, device=dev)]).item()
         log_fn(f"state network epoch {ep + 1}/{epochs}: validation loss {v:.4f} ({len(tr):,} snaps)")
         if v < best_v:
             best_v, best = v, {k: t.clone() for k, t in net.state_dict().items()}
@@ -565,20 +614,23 @@ def model_p(w, X):
 
 def train_meta(eps, log_fn=print):
     """Logistic-output MLP on (contract, minute) rows with a live quote; the last 20% of games pick the epoch."""
-    import torch
+    from . import gpu
+    torch, dev = gpu.torch(), gpu.device()
     (Xt, yt), (Xv, yv) = split_rows(eps)
     mean, std = Xt.mean(0), Xt.std(0) + 1e-6
-    tx, ty = torch.tensor((Xt - mean) / std, dtype=torch.float32), torch.tensor(yt, dtype=torch.float32)
-    vx, vy = torch.tensor((Xv - mean) / std, dtype=torch.float32), torch.tensor(yv, dtype=torch.float32)
+    tx, ty = (torch.tensor((Xt - mean) / std, dtype=torch.float32, device=dev),
+              torch.tensor(yt, dtype=torch.float32, device=dev))
+    vx, vy = (torch.tensor((Xv - mean) / std, dtype=torch.float32, device=dev),
+              torch.tensor(yv, dtype=torch.float32, device=dev))
     loss = torch.nn.BCEWithLogitsLoss()
     best, best_v = None, np.inf
     torch.manual_seed(0)
-    net = _mlp(Xt.shape[1], [32, 16], 1)
+    net = _mlp(Xt.shape[1], [32, 16], 1).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-3)
     wait = 0
     for ep in range(60):
         net.train()
-        for ix in torch.randperm(len(tx)).split(1024):
+        for ix in torch.randperm(len(tx), device=dev).split(1024):
             opt.zero_grad()
             loss(net(tx[ix])[:, 0], ty[ix]).backward()
             opt.step()
@@ -594,7 +646,7 @@ def train_meta(eps, log_fn=print):
     net.load_state_dict(best)
     w = _to_numpy(net, 3)
     with torch.inference_mode():
-        pm = torch.sigmoid(net(vx)[:, 0]).numpy()
+        pm = torch.sigmoid(net(vx)[:, 0]).cpu().numpy()
     brier = {"meta": float(((pm - yv) ** 2).mean()), **_baselines(Xv, yv)}
     log_fn(f"meta network: validation Brier {brier['meta']:.4f} | state MC {brier['state_mc']:.4f} | "
            f"Kalshi mid {brier['kalshi_mid']:.4f} ({len(yt):,} train rows)")

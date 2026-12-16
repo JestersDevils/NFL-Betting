@@ -435,24 +435,26 @@ def fit(X, Y, b1, b2, seeds=3, epochs=80, log=print):
     """Train on X[:b1], pick the epoch and seed on X[b1:b2] (the Trading_Strategies recipe). -> numpy weights."""
     import copy
 
-    import torch
+    from . import gpu
+    torch, dev = gpu.torch(), gpu.device()
     feat = X.shape[2]
     flat = X[:b1].reshape(-1, feat)
     mean, std = flat.mean(0), flat.std(0) + 1e-9
     z = np.clip((X[:b2] - mean) / std, -6, 6).astype(np.float32)
-    xt, yt = torch.tensor(z[:b1]), torch.tensor(Y[:b1], dtype=torch.float32)
-    xv, yv = torch.tensor(z[b1:b2]), torch.tensor(Y[b1:b2], dtype=torch.float32)
+    xt, yt = torch.tensor(z[:b1], device=dev), torch.tensor(Y[:b1], dtype=torch.float32, device=dev)
+    xv, yv = torch.tensor(z[b1:b2], device=dev), torch.tensor(Y[b1:b2], dtype=torch.float32, device=dev)
+    log(f"training on {gpu.describe()}")
     cfg = {"lookback": LOOKBACK, "n_features": feat, "units": UNITS}
     best, best_val, vals = None, np.inf, []
     base_val = float(np.abs(Y[b1:b2]).mean())
     for seed in range(seeds):
         torch.manual_seed(seed)
-        net = _build(cfg)
+        net = _build(cfg).to(dev)
         opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-2)
         wait, seed_best = 0, np.inf
         for _ in range(epochs):
             net.train()
-            for ix in torch.randperm(len(xt)).split(128):
+            for ix in torch.randperm(len(xt), device=dev).split(128):
                 opt.zero_grad()
                 (net(xt[ix]) - yt[ix]).abs().mean().backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)

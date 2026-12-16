@@ -742,56 +742,107 @@ class Engine:
             self.lock.release()
 
     def run_maker_fallbacks(self, s):
+        """Maker-first orders: cancel any whose strategy signal changed before it filled; take the rest of any
+        whose wait is over (see _maker_fallback)."""
         now = db.utcnow()
         for r in self.resting(s):
-            if r.get("taker_after") and r["taker_after"] <= now:
-                try:
+            if not r.get("taker_after"):
+                continue
+            try:
+                why = self._signal_changed(r, s)
+                if why:
+                    self._cancel_maker_first(r, s, f"cancelled before a fill: {why}")
+                elif r["taker_after"] <= now:
                     self._maker_fallback(r, s)
-                except Exception:  # noqa: BLE001
-                    log.exception("maker-first fallback for %s", r.get("ticker"))
+            except Exception:  # noqa: BLE001
+                log.exception("maker-first order %s", r.get("ticker"))
+
+    def _signal_changed(self, r, s):
+        """Why the strategy no longer wants this resting opening order (None = it still does). Judged at the
+        order's own resting price, so a moving spread alone never cancels it:
+          * pre-game strategies: it stopped listing this contract and side, or its probability no longer
+            clears its minimum expected profit / edge at the resting price (maker fee included);
+          * in-game models: the model now wants the other side, or no longer has an edge at the resting price.
+        Nothing is cancelled when the strategy's last run failed (no fresh signal to judge by)."""
+        sid, ticker, side = r.get("strategy"), r["ticker"], r["side"]
+        price = r["price"]
+        count = max(int(r["count"] - (r.get("fill_count") or 0)), 1)
+        unit = price + markets.fee(count, price, self.fee_rates()[1]) / count
+        if sid in strategies.INPLAY_IDS:
+            m = None
+            for g in (db.get_meta("inplay_live") or {}).get("games", []):
+                for row in g.get("contracts", []):
+                    if row.get("ticker") == ticker:
+                        m = (row.get("models") or {}).get(sid)
+            if not m or m.get("p") is None:
+                return None
+            if m.get("side") and m["side"] != side and m.get("action") in ("open", "reverse"):
+                return f"model now wants {m['side']}"
+            p = m["p"] if side == "YES" else 1 - m["p"]
+            return None if p - unit > 0 else f"model p {p:.3f} no longer above {unit * 100:.1f}c all-in"
+        if self.last_error or sid in self.strategy_errors or not self.opps:
+            return None
+        cfg = strategies.settings().get(sid, {})
+        o = next((x for x in self.opps if x.get("strategy") == sid and x["ticker"] == ticker and x["side"] == side),
+                 None)
+        if o is None:
+            other = any(x.get("strategy") == sid and x["ticker"] == ticker for x in self.opps)
+            return "strategy now prefers the other side" if other else "strategy signal gone for this contract"
+        min_ev, min_edge = o.get("min_ev", cfg.get("min_ev", s["min_ev"])), o.get("min_edge", cfg.get("min_edge", s["min_edge"]))
+        ev, edge = o["p"] / unit - 1, o["p"] - unit
+        if ev < min_ev:
+            return f"p now {o['p']:.3f}: EV {ev:+.3f} at {price * 100:.0f}c, below {min_ev:.3f}"
+        if edge < min_edge:
+            return f"p now {o['p']:.3f}: edge {edge * 100:.1f}c at {price * 100:.0f}c, below {min_edge * 100:.1f}c"
+        return None
+
+    def _cancel_maker_first(self, r, s, note):
+        """Cancel a maker-first order and record what filled as the maker.
+        -> (trade order row, contracts filled), or (row, None) when the cancel could not be confirmed."""
+        mode, count = s["mode"], int(r["count"])
+        if mode == "paper":
+            tor = db.query_one("SELECT * FROM trade_orders WHERE id=?", (r["trade_order_id"],)) or {}
+            self.cancel(r["order_id"], r["ticker"], note)
+            return tor, 0
+        cl = self.client(mode)
+        try:
+            cl.cancel_order(r["order_id"], r["ticker"])
+        except Exception as e:  # noqa: BLE001  already filled or cancelled: checked below
+            log.info("maker-first cancel: %s", e)
+        filled, status = 0.0, None
+        for i in range(3):
+            try:
+                od = cl.get_order(r["order_id"])
+                filled = float(od.get("fill_count_fp") or od.get("fill_count") or 0)
+                status = od.get("status")
+                if status in ("canceled", "cancelled", "executed"):
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(1 if i < 2 else 0)
+        if status not in ("canceled", "cancelled", "executed"):
+            db.execute("UPDATE trade_orders SET status='unknown', error=? WHERE id=?",
+                       (f"{note} - cancel not confirmed, no taker step", r["id"]))
+            return r, None
+        filled = min(filled, count)
+        fees = markets.fee(int(filled), r["price"], self.fee_rates()[1]) if filled else 0.0
+        st = "filled" if filled >= count else "partial" if filled > 0 else "cancelled"
+        db.execute("UPDATE trade_orders SET status=?, fill_count=?, avg_price=?, fees=?, maker_fill=?, error=? "
+                   "WHERE id=?", (st, filled, r["price"] if filled else None, fees, filled,
+                                  f"{note} ({filled:g}/{count} filled as maker)", r["id"]))
+        self._invalidate_portfolio()
+        return r, filled
 
     def _maker_fallback(self, r, s):
         """The maker wait is over: cancel, count what filled as the maker, and take the rest at the market if
         it still has positive expected profit after the taker fee."""
         mode, wait = s["mode"], self.maker_wait(s)
         ticker, count = r["ticker"], int(r["count"])
-        if mode == "paper":
-            if self._paper_fill_if_hit(r, self._quote(ticker)):
-                return
-            tor = db.query_one("SELECT * FROM trade_orders WHERE id=?", (r["trade_order_id"],)) or {}
-            self.cancel(r["order_id"], ticker, f"maker-first: not filled in {wait}s")
-            filled = 0
-        else:
-            tor = r
-            cl = self.client(mode)
-            try:
-                cl.cancel_order(r["order_id"], ticker)
-            except Exception as e:  # noqa: BLE001  already filled or cancelled: checked below
-                log.info("maker-first cancel: %s", e)
-            filled, status = 0.0, None
-            for i in range(3):
-                try:
-                    od = cl.get_order(r["order_id"])
-                    filled = float(od.get("fill_count_fp") or od.get("fill_count") or 0)
-                    status = od.get("status")
-                    if status in ("canceled", "cancelled", "executed"):
-                        break
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(1 if i < 2 else 0)
-            if status not in ("canceled", "cancelled", "executed"):
-                db.execute("UPDATE trade_orders SET status='unknown', error=? WHERE id=?",
-                           ("maker-first: cancel not confirmed - taker step skipped", r["id"]))
-                return
-            filled = min(filled, count)
-            fees = markets.fee(int(filled), r["price"], self.fee_rates()[1]) if filled else 0.0
-            st = "filled" if filled >= count else "partial" if filled > 0 else "cancelled"
-            db.execute("UPDATE trade_orders SET status=?, fill_count=?, avg_price=?, fees=?, maker_fill=?, error=? "
-                       "WHERE id=?", (st, filled, r["price"] if filled else None, fees, filled,
-                                      f"maker-first: {filled:g}/{count} filled as maker in {wait}s", r["id"]))
-            self._invalidate_portfolio()
-            if filled >= count:
-                return
+        if mode == "paper" and self._paper_fill_if_hit(r, self._quote(ticker)):
+            return
+        tor, filled = self._cancel_maker_first(r, s, f"maker-first: not filled in {wait}s")
+        if filled is None or filled >= count:
+            return
         rest = count - int(filled)
         why_not = self._fallback_block(tor, s)
         side = tor.get("side") or r["side"]
@@ -1685,6 +1736,68 @@ class Engine:
                 r.setdefault(k, None)
         return rows
 
+    @staticmethod
+    def _ts(v):
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+
+    def orders_with_pnl(self, mode, closed, port, limit=50):
+        """The order log with each filled order's final P&L once its trade is closed. An order belongs to the
+        first closed trade on its contract (and side) that closed at or after it. Opening orders carry their
+        share of the trade's P&L (by contracts filled); the order that closed it carries the whole trade's.
+        Orders on positions still held are marked open."""
+        orders = db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT ?", (mode, limit))
+        held = {(p["ticker"], p["side"]) for p in port.get("positions") or []}
+        trades = {}
+        for c in closed:
+            end = self._ts(c.get("closed"))
+            if end is not None:
+                trades.setdefault(c["ticker"], []).append((end, c))
+        for v in trades.values():
+            v.sort(key=lambda x: x[0])
+
+        def trade_of(o):
+            ts = self._ts(o["ts"])
+            for end, c in trades.get(o["ticker"], []):
+                if ts and ts <= end + timedelta(seconds=5) and (not c.get("side") or c["side"] == o["side"]):
+                    return c
+            return None
+
+        shares = {}
+        for t in {o["ticker"] for o in orders if (o.get("fill_count") or 0) > 0}:
+            if t not in trades:
+                continue
+            per = {}
+            for o in db.query("SELECT id, ts, ticker, side, source, fill_count FROM trade_orders WHERE mode=? AND ticker=? "
+                              "AND COALESCE(fill_count, 0)>0", (mode, t)):
+                c = trade_of(o)
+                if c is not None and o["source"] in self.OPEN_SOURCES:
+                    per.setdefault(id(c), []).append(o)
+            for lst in per.values():
+                n = sum(x["fill_count"] for x in lst)
+                for x in lst:
+                    shares[x["id"]] = x["fill_count"] / n if n else 0
+        for o in orders:
+            o["pnl"] = o["trade_pnl"] = o["trade_how"] = o["pnl_role"] = None
+            if not (o.get("fill_count") or 0) > 0:
+                continue
+            c = trade_of(o)
+            if c is None:
+                if (o["ticker"], o["side"]) in held:
+                    o["pnl_role"] = "open"
+                continue
+            o["trade_pnl"], o["trade_how"] = c.get("pnl"), c.get("how")
+            if o["source"] in self.OPEN_SOURCES:
+                o["pnl_role"] = "open_share"
+                o["pnl"] = None if c.get("pnl") is None else c["pnl"] * shares.get(o["id"], 1.0)
+            else:
+                o["pnl_role"] = "close"
+                o["pnl"] = c.get("pnl")
+        return orders
+
     def state(self):
         s = self.settings()
         err = self.last_error
@@ -1746,7 +1859,7 @@ class Engine:
                            for v in strategies.view()],
             "signal_names": strategies.SIGNAL_NAMES,
             "strategy_stats": self.strategy_stats(s["mode"]), "strategy_errors": self.strategy_errors,
-            "orders": db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT 50", (s["mode"],)),
+            "orders": self.orders_with_pnl(s["mode"], closed, port),
             "equity": db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 2000",
                                (s["mode"],))[::-1],
             "closed": closed,
