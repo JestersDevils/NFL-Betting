@@ -174,7 +174,7 @@ On the **Live trading** screen:
 - **Open positions** and **Closed trades** each have a **Strategy** column: the strategy whose order opened the position.
 - **Close all positions**: turns auto-trading off, cancels resting orders, and exits every position. In demo/live this uses reduce-only immediate-or-cancel orders at the market (priced to sweep the book), and reports anything that couldn't fill. Each position also has its own **Close** button.
 
-**Opening orders are maker-first, for every strategy and for manual buys.** Each new position goes in as a post-only limit order one cent inside the spread (never above the price the strategy accepted), so it can only fill as the maker: no spread and no taker fee. It rests for at least 60 seconds (*Rest opening orders as maker*, 60–600). Then the unfilled part is cancelled. It is bought at the market only if the strategy's probability (re-read when the strategy still lists the contract) still gives a positive expected profit after the taker fee at the current price. Otherwise it is left. **If the signal changes before the order fills, it is cancelled, with no market buy.** That happens when the strategy stops listing that side, or when its probability no longer clears its own minimum expected profit and edge at the order's resting price, maker fee included. For the in-game models it happens when the model now wants the other side or has no edge left. Spread moves alone never cancel an order, and nothing is cancelled when the strategy's last run failed. There is no taker step after kickoff for pre-game strategies, with auto-trading off, with the kill switch on, or with the strategy or bet type switched off. The wait doesn't hold up other orders; a job checks every 10 seconds. Paper mode simulates the same, and a resting order fills once the price reaches it. **Closing orders** (take-profit, stop-loss, hold exits, in-game closes and reversals, Close, Close all) go at the market at once. Orders go through Kalshi's V2 order endpoint. The maker strategy sends good-till-cancelled limit orders that never cross the spread. The app cancels them on time-out, re-pricing, the kill switch, close-all, and the kickoff cutoff. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
+**Opening orders are maker-first, for every strategy and for manual buys.** Each new position goes in as a post-only limit order one cent inside the spread (never above the price the strategy accepted), so it can only fill as the maker: no spread and no taker fee. It rests for at least 60 seconds (*Rest opening orders as maker*, 60–600). Then the unfilled part is cancelled. It is bought at the market only if the strategy's probability (re-read when the strategy still lists the contract) still gives a positive expected profit after the taker fee at the current price. Otherwise it is left. **If the signal changes before the order fills, it is cancelled, with no market buy.** That happens when the strategy stops listing that side, or when its probability no longer clears its own minimum expected profit and edge at the order's resting price, maker fee included. For the in-game models it happens when the model now wants the other side or has no edge left. Spread moves alone never cancel an order, and nothing is cancelled when the strategy's last run failed. There is no taker step after kickoff for pre-game strategies, with auto-trading off, with the kill switch on, or with the strategy or bet type switched off. The wait doesn't hold up other orders; a job checks every 10 seconds. Paper mode simulates the same, and a resting order fills once the price reaches it. **Closing orders** (take-profit, stop-loss, hold exits, in-game closes and reversals, Close, Close all) go at the market at once. Orders go through Kalshi's V2 order endpoint. The maker strategy sends good-till-cancelled limit orders that never cross the spread. The app cancels them on time-out, re-pricing, the kill switch, close-all, and the kickoff cutoff. Every resting order also carries an expiry on Kalshi's side, a few minutes after the app would cancel it and never later than kickoff for pre-game strategies, so nothing stays on the book if the app closes. An opening order that is still resting at kickoff is cancelled. If an order times out, it's logged as `unknown` and never auto-retried. The **kill switch** turns off auto-trading and cancels resting orders.
 
 The taker fee is estimated as `ceil(0.07 × contracts × P × (1−P))` to the cent, and the maker fee with a 0.0175 coefficient. That's Kalshi's published quadratic schedule for these series; check it against Kalshi's current fee page. Both coefficients can be edited on the Tuning page. For demo and live fills, the fees Kalshi reports are recorded in the order log.
 
@@ -208,6 +208,33 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 | Measured lead-lag | Measures on the app's own scan history whether Kalshi follows the sportsbooks after their odds move, and trades the gap only for the kinds where the books lead and buying the gap has paid after fees; sells after the most profitable measured holding time or once Kalshi has caught up | Measured here (see below); Ng, Peng, Tao & Zhou |
 | Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
 | Combined signals | Pools the model, sportsbook, Polymarket, calibrated-Kalshi and (optionally) order-flow probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
+
+### Edge check: how much of a disagreement with Kalshi is real
+
+`nflbet/trading/edgecheck.py`, on by default in Model EV, Passive maker, Sportsbook leads Kalshi, Personnel matchup, LSTM and Combined signals (*Edge check* on the Tuning page, 0 = off). These strategies price contracts from the sportsbook line, or from a model that shifts it, and see an edge whenever they differ from Kalshi. The check measures how much of that difference came true on every settled contract of the calibration study, takes off one standard error (clustered by game), and lets the strategy keep only that share: price = Kalshi mid + share × (strategy − mid).
+
+December 2026, 493 games of 2025-26. Profit is per contract, buying at the ask with the taker fee and holding to settlement; the distributions were fit on seasons before 2025:
+
+| Bet type | Share counted: 6 h / 2 h / 30 min before kickoff | Buying every edge over 0¢, 30 min before | Over 3¢ |
+|---|---|---|---|
+| Moneyline | 90% / 64% / 45% | +11.1¢ ± 11.4 (102 contracts, 62 games) | none |
+| Spread | 0% / 0% / 0% | −1.9¢ ± 2.9 (4,016 contracts) | −4.2¢ ± 5.7 (−6.4¢ ± 5.3 at the paper's KDE bandwidth of 2) |
+| Over / under | 23% / 3% / 0% | +2.0¢ ± 4.1 (1,862 contracts) | −4.6¢ ± 12.3 |
+
+- **What it does:** it stops trades on differences that have not paid. **What it does not do:** it has not been shown to make the remaining trades profitable. Tested on one season with the share measured on the other, it skipped most of the losing spread trades, and what was left was too few to judge.
+- **Seasons disagree.** On spreads the measured share was about +0.8 in 2025 and −0.8 in 2026, which is why the standard error is taken off.
+- **Look-ahead:** past sportsbook prices are closing lines, so shares beyond 6 hours are capped at the 6-hour one.
+- It measures the sportsbook-line probability. Elo, expert and injury shifts in the blended model have no price history to test on; they get the same share.
+- It is re-measured whenever the calibration study runs. The Tuning page shows the full table.
+
+Related tests from the same work, which led to no new strategy:
+
+| Idea | Result |
+|---|---|
+| Buy on Kalshi when Polymarket is dearer (477 moneylines, 3,198 spreads, 1,448 totals) | The two differ by 0.3-0.5¢ on average; the gap almost never covered Kalshi's fee. That is why Polymarket no longer votes in Combined signals: its vote was against 77% of the time and for 0.3% |
+| Rest orders on the main spread and total, 6 h to 30 min before kickoff (39,767 trades) | Against the last pregame mid, after the maker fee: spreads −0.01¢ ± 0.27, totals −0.35¢ ± 0.59 per contract |
+| Bollinger-band reversals on moneylines (464 games) | −3.2¢ per contract in play after costs |
+| Sell NFL parlays | Winner-only parlays are overpriced (0.4% with 2 legs, 18% with 10 or more), but sellers of NFL parlays kept 2.7% ± 14.9 of stakes and won on 9 of 15 Sundays. Not built |
 
 ### Personnel matchup (hold to settlement)
 
@@ -305,7 +332,7 @@ Before trading, the strategy checks three things:
 - **Min agree:** how many signals must each put the side's probability above the all-in cost.
 - **Max disagree:** how many may put it below the price.
 
-The Kalshi mid anchors the pooled number toward the market but never votes. Its mid is always below the ask, so it would always disagree.
+The Kalshi mid and the Polymarket mid anchor the pooled number toward the market but never vote. They are nearly the same price, and a mid is always below the ask, so they would always disagree.
 
 ### Take profit and stop loss
 
@@ -410,7 +437,7 @@ The app only answers on localhost. Every form and button sends a per-session CSR
 
 ## Tests
 
-`.venv\Scripts\python -m unittest discover tests` (the Measured lead-lag strategy and its exits).
+`.venv\Scripts\python -m unittest discover tests` (all tests; add `tests.test_edge_check` or another module name after `-m unittest` to run one file).
 
 ## Caveats
 

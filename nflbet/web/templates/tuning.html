@@ -20,7 +20,7 @@
 <h1>Tuning</h1>
 <div class="sub">Fine-tune the prediction model and the trading strategies. Changed values are shown in bold. Saving
   recalculates predictions in the background{% if trading %} and rescans Kalshi{% endif %}. Defaults follow Dmochowski (2023) where the paper gives a value; the rest are heuristics.</div>
-<div class="toc small">{% if trading %}<a href="#strategies">Trading strategies</a>{% endif %}<a href="#model">Model tuning</a></div>
+<div class="toc small">{% if trading %}<a href="#strategies">Trading strategies</a><a href="#edge-check">Edge check</a>{% endif %}<a href="#model">Model tuning</a></div>
 
 {% if trading %}
 <div class="card" id="strategies">
@@ -58,6 +58,26 @@
 {% endif %}
 
 {% if trading %}
+{% if edge %}
+<div class="card" id="edge-check">
+  <h2>Edge check: when a strategy disagrees with Kalshi, how much of it is real?</h2>
+  <p class="small">On every settled contract, the gap between the sportsbook-based probability and Kalshi's price is compared with the result.
+    <b>Counted</b> is the share that came true, less one standard error. Strategies with the edge check on keep only that share of their own difference.
+    The tests buy every edge at the ask, pay the fee and hold to settlement; "with check" uses the share measured on the <b>other</b> season only.</p>
+  <div class="scroll"><table>
+    <tr><th>Bet type</th><th>Before kickoff</th><th class="num">Counted</th>{% if edge.ts %}<th class="num">Measured share</th><th class="num">Any edge: no check</th><th class="num">Any edge: with check</th><th class="num">Edge over 3¢: no check</th>{% endif %}</tr>
+    {% macro res(t) %}{% if t and t.pnl is not none %}<span class="{{ 'pos' if t.pnl - 1.96 * t.se > 0 else 'neg' if t.pnl + 1.96 * t.se < 0 else '' }}">{{ '%+.1f'|format(100 * t.pnl) }}¢</span> <span class="muted small">± {{ '%.1f'|format(196 * t.se) }} · {{ t.n }} trades, {{ t.games }} games</span>{% else %}<span class="muted">{{ 'no trades' if t and not t.n else '–' }}</span>{% endif %}{% endmacro %}
+    {% for kind, label in (('game', 'Moneyline'), ('spread', 'Spread'), ('total', 'Over / under')) %}{% for x in edge.kinds.get(kind, []) %}
+    <tr><td>{{ label if loop.first }}</td><td>{{ '%g h'|format(x.h) }}</td><td class="num"><b>{{ '%.0f%%'|format(100 * x.weight) }}</b></td>
+      {% if edge.ts %}<td class="num">{{ '%.0f%%'|format(100 * x.slope) }} <span class="muted small">± {{ '%.0f'|format(100 * x.se) }}</span></td>
+      <td class="num">{{ res(x.tests[0].raw) }}</td><td class="num">{{ res(x.tests[0].checked) }}</td><td class="num">{{ res(x.tests[1].raw) }}</td>{% endif %}</tr>
+    {% endfor %}{% endfor %}
+  </table></div>
+  <p class="small muted">{% if edge.ts %}{{ edge.games }} games, seasons {{ edge.seasons|join(', ') }}. {% else %}Shipped result from December 2026 (493 games). It is re-measured each time the calibration study below runs. {% endif %}Per-contract profit; intervals are ±1.96 standard errors clustered by game, and "Measured share ±" is one standard error.
+    Past sportsbook prices are closing lines, which flatters the sportsbook side at longer horizons, so shares beyond 6 h are capped at the 6 h one. The check removes trades that lost money; it has not been shown to make the remaining ones profitable.</p>
+</div>
+{% endif %}
+
 <div class="card" id="calibration">
   <h2>Calibration study: are Kalshi NFL prices probabilities? <span class="muted small">Le (2026); Bürgi, Deng &amp; Whelan (2025/26)</span></h2>
   <p class="small">Uses every settled Kalshi NFL game, spread and total contract. The mid price at fixed times before kickoff is compared with how the contract actually settled.

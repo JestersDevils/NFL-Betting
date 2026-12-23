@@ -113,10 +113,12 @@ class KalshiClient:
 
     # ---------------------------------------------------------------- orders (V2)
     def create_order(self, ticker, book_side, count, yes_price, time_in_force="immediate_or_cancel",
-                     client_order_id=None, reduce_only=False, post_only=False):
+                     client_order_id=None, reduce_only=False, post_only=False, expires=None):
         """book_side 'bid' = buy YES at yes_price; 'ask' = sell YES at yes_price (= buy NO at 1 - yes_price).
         post_only (good_till_canceled only): Kalshi rejects the order (400 "post only cross") rather than let it
-        take liquidity, so it can only ever fill as the maker."""
+        take liquidity, so it can only ever fill as the maker.
+        expires (good_till_canceled only): unix seconds after which Kalshi itself cancels the order, so nothing is left
+        resting if this app stops running."""
         body = {
             "ticker": ticker,
             "side": book_side,
@@ -130,6 +132,8 @@ class KalshiClient:
             body["reduce_only"] = True
         if post_only:
             body["post_only"] = True
+        if expires and time_in_force == "good_till_canceled":
+            body["expiration_time"] = int(expires)
         return self._req("POST", "/portfolio/events/orders", body=body), body["client_order_id"]
 
     def cancel_order(self, order_id, ticker):

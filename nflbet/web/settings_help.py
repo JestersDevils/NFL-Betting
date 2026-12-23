@@ -130,6 +130,13 @@ COMMON = {
                    "1 = the stake on the Live trading page. 0.5 halves it for a strategy you trust less; 0 means it "
                    "never sizes above zero. With Kelly sizing it scales the cap, not the Kelly amount."),
 }
+EDGE_CHECK = ("1 = count only the part of a disagreement with Kalshi that has shown up in past results.",
+              "On every settled contract of the calibration study, the app measures how much of the gap between the "
+              "sportsbook-based probability and Kalshi's price came true, by bet type and time to kickoff, less one "
+              "standard error. The strategy then prices at Kalshi's mid plus that share of its own difference. On "
+              "spreads the share has been 0: those trades lost money, so with the check on the strategy does not "
+              "trade them. Set it to 0 to take the strategy's own probability at face value (try that in paper). The "
+              "measured shares are in the Edge check table on the Tuning page and update with the calibration study.")
 
 STRATEGY = {
     "longshot": {
@@ -278,8 +285,9 @@ STRATEGY = {
                         "With fewer, the contract is skipped. A signal is present when its weight is above 0 and it "
                         "has data for the contract."),
         "min_agree": ("Minimum number of voting signals that each show an edge on the side.",
-                      "A signal agrees when its own probability for the side beats the all-in cost. The Kalshi anchor "
-                      "does not vote: its mid is always below the ask, so it would always disagree."),
+                      "A signal agrees when its own probability for the side beats the all-in cost. Kalshi's and "
+                      "Polymarket's prices do not vote: they are nearly identical, and a mid is always below the "
+                      "ask, so they would always disagree."),
         "max_disagree": ("Maximum number of voting signals allowed to say the side is overpriced.",
                          "A signal disagrees when its probability is below the price paid. 0 = any dissent blocks "
                          "the trade."),
@@ -433,6 +441,8 @@ def tip(scope, key):
         return _tip(MODEL.get(key))
     if scope == "settings":
         return _tip(SETTINGS.get(key))
+    if key == "edge_check":
+        return _tip(EDGE_CHECK)
     return _tip(STRATEGY.get(scope, {}).get(key) or COMMON.get(key))
 
 
@@ -467,7 +477,7 @@ def sections():
                 "items": [{"anchor": f"common-{k}", "label": strategies.COMMON[k]["label"], "default": None,
                            "tip": v[0], "detail": v[1]} for k, v in COMMON.items()]})
     for sid, spec in strategies.STRATEGIES.items():
-        own = STRATEGY.get(sid, {})
+        own = {**STRATEGY.get(sid, {}), "edge_check": EDGE_CHECK}
         items = [{"anchor": anchor(sid, k), "label": p["label"], "default": p["d"],
                   "tip": own[k][0] if k in own else p.get("help", ""), "detail": own[k][1] if k in own else ""}
                  for k, p in spec["params"].items() if k not in COMMON]

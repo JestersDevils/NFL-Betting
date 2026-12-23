@@ -483,6 +483,25 @@ class Engine:
         g = self.games.get(gid)
         return datetime.fromisoformat(g["kickoff"].replace("Z", "+00:00")) if g else None
 
+    def _game_started(self, gid):
+        """Kickoff has passed (also for games already dropped from the pre-game list)."""
+        ko = self._kickoff(gid)
+        if ko is None:
+            g = db.query_one("SELECT kickoff FROM games WHERE id=?", (gid,))
+            ko = datetime.fromisoformat(g["kickoff"].replace("Z", "+00:00")) if g and g["kickoff"] else None
+        return ko is not None and datetime.now(timezone.utc) >= ko
+
+    EXPIRY_GRACE_SEC = 180
+
+    def _expires(self, sid, gid, seconds, cutoff_min=0):
+        """When Kalshi should cancel a resting order by itself (unix seconds): a few minutes after the app would have,
+        and for pre-game strategies never later than the kickoff cutoff. It only matters if the app stops running."""
+        end = datetime.now(timezone.utc) + timedelta(seconds=seconds + self.EXPIRY_GRACE_SEC)
+        ko = None if sid in strategies.INPLAY_IDS else self._kickoff(gid)
+        if ko is not None:
+            end = min(end, ko - timedelta(minutes=cutoff_min))
+        return int(end.timestamp())
+
     def _kind_on(self, sid, kind):
         """Per-strategy bet-type switch (settings re-read at most every 2 s)."""
         now = time.time()
@@ -633,8 +652,11 @@ class Engine:
             filled, side_cost, fees = 0.0, 0.0, 0.0
             try:
                 tif = "good_till_canceled" if make else "immediate_or_cancel"
-                resp, coid = self.client(mode).create_order(o["ticker"], o["book_side"], count, o["api_price"],
-                                                            time_in_force=tif)
+                sc = strategies.settings()
+                ttl = sc.get(o.get("strategy"), {}).get("ttl_min", sc["maker"]["ttl_min"])
+                resp, coid = self.client(mode).create_order(
+                    o["ticker"], o["book_side"], count, o["api_price"], time_in_force=tif,
+                    expires=self._expires(o.get("strategy"), o["game_id"], ttl * 60, s["cutoff_min"]) if make else None)
                 got = float(resp.get("fill_count") or 0)
                 avg = resp.get("average_fill_price")
                 avg_yes = float(avg) if avg is not None else None
@@ -714,7 +736,8 @@ class Engine:
             return rec
         try:
             resp, coid = self.client(mode).create_order(o["ticker"], o["book_side"], count, yp,
-                                                        time_in_force="good_till_canceled", post_only=True)
+                                                        time_in_force="good_till_canceled", post_only=True,
+                                                        expires=self._expires(o.get("strategy"), o["game_id"], wait))
         except KalshiError as e:
             if "cross" in str(e).lower():
                 return None
@@ -749,7 +772,8 @@ class Engine:
             if not r.get("taker_after"):
                 continue
             try:
-                why = self._signal_changed(r, s)
+                started = r.get("strategy") not in strategies.INPLAY_IDS and self._game_started(r.get("game_id"))
+                why = "game started" if started else self._signal_changed(r, s)
                 if why:
                     self._cancel_maker_first(r, s, f"cancelled before a fill: {why}")
                 elif r["taker_after"] <= now:
@@ -1612,7 +1636,7 @@ class Engine:
     # ---------------------------------------------------------------- closed trades
     OPEN_SOURCES = ("auto", "manual")
 
-    def closed_trades(self, s=None):
+    def closed_trades(self, s=None, limit=500):
         """Every closed position with its P&L (whole position, fees included), newest first.
         paper: settled / exited paper_positions (payout - cost - fees).
         demo / live, from Kalshi:
@@ -1623,7 +1647,8 @@ class Engine:
         s = s or self.settings()
         if s["mode"] == "paper":
             out = []
-            for r in db.query("SELECT * FROM paper_positions WHERE settled!=0 ORDER BY settled_at DESC LIMIT 500"):
+            for r in db.query("SELECT * FROM paper_positions WHERE settled!=0 ORDER BY settled_at DESC LIMIT ?",
+                              (limit if limit else -1,)):
                 paid = (r["cost"] or 0) + (r["fees"] or 0)
                 pnl = (r["payout"] or 0) - paid
                 out.append({"ticker": r["ticker"], "description": r["description"], "game_id": r["game_id"],
@@ -1637,7 +1662,7 @@ class Engine:
         cached = getattr(self, "_closed_cache", None)
         if cached and cached[0] == s["mode"] and now - cached[1] < 60:      # two Kalshi calls; refreshed each minute
             return cached[2]
-        cl = self.client()
+        cl = self.client(s["mode"])
         out, seen = [], set()
         for st in self._settlements(cl):
             t = st["ticker"]
@@ -1725,7 +1750,11 @@ class Engine:
                 r["proceeds"] -= other
             if closes:
                 src = closes[-1]["source"]
-                r["how"] = src if r.get("how") in ("sold", "closed", "settled", None) else f"{src} + {r['how']}"
+                how = r.get("how")
+                if how in ("sold", "closed", "settled", None) or str(how).startswith(src):
+                    r["how"] = src if how in ("sold", "closed", "settled", None) else how
+                else:
+                    r["how"] = f"{src} + {how}"
             r.setdefault("description", None)
             r["description"] = r["description"] or r["ticker"]
             if r.get("proceeds") is None and r.get("cost") is not None:
@@ -1745,11 +1774,13 @@ class Engine:
             return None
 
     def orders_with_pnl(self, mode, closed, port, limit=50):
+        """limit None = every order."""
         """The order log with each filled order's final P&L once its trade is closed. An order belongs to the
         first closed trade on its contract (and side) that closed at or after it. Opening orders carry their
         share of the trade's P&L (by contracts filled); the order that closed it carries the whole trade's.
         Orders on positions still held are marked open."""
-        orders = db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT ?", (mode, limit))
+        orders = db.query("SELECT * FROM trade_orders WHERE mode=? ORDER BY id DESC LIMIT ?",
+                          (mode, limit if limit else -1))
         held = {(p["ticker"], p["side"]) for p in port.get("positions") or []}
         trades = {}
         for c in closed:
@@ -1781,7 +1812,7 @@ class Engine:
                 for x in lst:
                     shares[x["id"]] = x["fill_count"] / n if n else 0
         for o in orders:
-            o["pnl"] = o["trade_pnl"] = o["trade_how"] = o["pnl_role"] = None
+            o["pnl"] = o["trade_pnl"] = o["trade_how"] = o["pnl_role"] = o["trade_strategy"] = None
             if not (o.get("fill_count") or 0) > 0:
                 continue
             c = trade_of(o)
@@ -1789,7 +1820,7 @@ class Engine:
                 if (o["ticker"], o["side"]) in held:
                     o["pnl_role"] = "open"
                 continue
-            o["trade_pnl"], o["trade_how"] = c.get("pnl"), c.get("how")
+            o["trade_pnl"], o["trade_how"], o["trade_strategy"] = c.get("pnl"), c.get("how"), c.get("strategy")
             if o["source"] in self.OPEN_SOURCES:
                 o["pnl_role"] = "open_share"
                 o["pnl"] = None if c.get("pnl") is None else c["pnl"] * shares.get(o["id"], 1.0)
@@ -1797,6 +1828,30 @@ class Engine:
                 o["pnl_role"] = "close"
                 o["pnl"] = c.get("pnl")
         return orders
+
+    def export(self, mode):
+        """Everything for the Trade export page in one mode: every order submitted (with its trade's final P/L),
+        every closed trade, and the open positions when it is the current mode. -> dict with an error text for
+        a part that could not be read (e.g. no keys for that exchange)."""
+        if mode not in MODES:
+            raise ValueError("unknown mode")
+        s = {**self.settings(), "mode": mode}
+        current = mode == self.settings()["mode"]
+        out = {"mode": mode, "current": current, "errors": []}
+        try:
+            port = self.portfolio() if current else {"positions": []}
+        except Exception as e:  # noqa: BLE001
+            port = {"positions": []}
+            out["errors"].append(f"open positions: {e}")
+        try:
+            closed = self.closed_trades(s, limit=None)
+        except Exception as e:  # noqa: BLE001
+            closed = []
+            out["errors"].append(f"closed trades: {e}")
+        out["orders"] = self.orders_with_pnl(mode, closed, port, limit=None)
+        out["trades"] = closed
+        out["open"] = port["positions"]
+        return out
 
     def state(self):
         s = self.settings()

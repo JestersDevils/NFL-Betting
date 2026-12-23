@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Trade export · NFL Lines Lab{% endblock %}
+{% block content %}
+<style>
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin:14px 0; }
+  .tile { border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--surface-1); }
+  .tile .v { font-size:22px; font-weight:700; }
+  .tile .l { font-size:12px; color:var(--text-secondary); }
+  .downloads { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:12px; margin:16px 0 24px; }
+  .dl { border:1px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--surface-1); }
+  .dl h3 { margin:0 0 4px; font-size:15px; }
+  .dl p { margin:0 0 10px; font-size:13px; color:var(--text-secondary); }
+  .modes { display:flex; gap:6px; flex-wrap:wrap; }
+  .modes a { padding:5px 12px; border:1px solid var(--border); border-radius:8px; font-weight:600; text-decoration:none; }
+  .modes a.active { border-color:var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+</style>
+<h1>Trade export</h1>
+<p class="muted">Every order the app submitted and every trade it closed, with final results, as CSV files that open
+  in Excel or Google Sheets. P/L includes fees. Times are UTC.</p>
+
+<div class="modes">
+  {% for m in modes %}<a href="{{ url_for('trading.export_page', mode=m) }}" class="{{ 'active' if m == mode }}">{{ m|capitalize }}{% if m == mode and ex.current %} (current){% endif %}</a>{% endfor %}
+</div>
+
+{% for e in ex.errors %}<div class="flash">Could not read {{ e }}</div>{% endfor %}
+
+<div class="tiles">
+  <div class="tile"><div class="v">{{ summary.orders }}</div><div class="l">orders submitted ({{ summary.filled }} filled)</div></div>
+  <div class="tile"><div class="v">{{ summary.trades }}</div><div class="l">closed trades ({{ summary.wins }} won · {{ summary.losses }} lost)</div></div>
+  <div class="tile"><div class="v {{ 'ev-pos' if summary.pnl > 0 }}">{{ '%+.2f'|format(summary.pnl) }}</div><div class="l">closed P/L ($, after fees)</div></div>
+  <div class="tile"><div class="v">{{ '%.2f'|format(summary.fees) }}</div><div class="l">fees on closed trades ($)</div></div>
+  <div class="tile"><div class="v">{{ summary.open if ex.current else '–' }}</div><div class="l">open positions{% if not ex.current %} (current mode only){% endif %}</div></div>
+</div>
+
+<div class="downloads">
+  <div class="dl"><h3>All orders</h3>
+    <p>Every order submitted: time, strategy, contract, side, price, maker or taker, final status, contracts filled,
+      average fill, fees, and the final P/L of the trade it belonged to (opening orders get their share by contracts
+      filled; the closing order the whole trade).</p>
+    <a class="btn" href="{{ url_for('trading.export_csv', kind='orders', mode=mode) }}">Download orders CSV</a></div>
+  <div class="dl"><h3>Closed trades</h3>
+    <p>One row per closed position: opened and closed times, strategy, side, contracts, average entry, cost, fees,
+      proceeds, P/L, return % and how it ended (sold, take-profit, stop-loss, settled won / lost…).</p>
+    <a class="btn" href="{{ url_for('trading.export_csv', kind='trades', mode=mode) }}">Download trades CSV</a></div>
+  <div class="dl"><h3>Open positions</h3>
+    <p>Positions still held in the current mode, with cost, fees, value now and unrealised P/L.</p>
+    {% if ex.current %}<a class="btn" href="{{ url_for('trading.export_csv', kind='open', mode=mode) }}">Download open positions CSV</a>
+    {% else %}<span class="muted small">Switch the app to {{ mode }} mode to export its open positions.</span>{% endif %}</div>
+</div>
+
+<h2>Latest closed trades</h2>
+<div class="scroll"><table>
+  <tr><th>Closed (UTC)</th><th>Strategy</th><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Entry</th>
+    <th class="num">Cost</th><th class="num">Fees</th><th class="num">Proceeds</th><th class="num">P/L</th><th>Result</th></tr>
+  {% for t in ex.trades[:25] %}
+  <tr><td class="small">{{ (t.closed or '')[:16]|replace('T', ' ') }}</td><td class="small">{{ sname(t.strategy) }}</td>
+    <td>{{ t.description }}<br><span class="muted small">{{ t.ticker }}</span></td><td>{{ t.side or '' }}</td>
+    <td class="num">{{ '%g'|format(t.count) if t.count is not none }}</td>
+    <td class="num">{{ '%.0f¢'|format(t.entry * 100) if t.entry is not none }}</td>
+    <td class="num">{{ '%.2f'|format(t.cost) if t.cost is not none }}</td>
+    <td class="num">{{ '%.2f'|format(t.fees) if t.fees is not none }}</td>
+    <td class="num">{{ '%.2f'|format(t.proceeds) if t.proceeds is not none }}</td>
+    <td class="num {{ 'ev-pos' if (t.pnl or 0) > 0 }}">{{ '%+.2f'|format(t.pnl) if t.pnl is not none }}</td>
+    <td class="small">{{ t.how or '' }}</td></tr>
+  {% else %}<tr><td colspan="11" class="muted">No closed trades in {{ mode }} mode.</td></tr>{% endfor %}
+</table></div>
+{% if ex.trades|length > 25 %}<p class="muted small">Showing the latest 25 of {{ ex.trades|length }}; the CSV has them all.</p>{% endif %}
+{% endblock %}

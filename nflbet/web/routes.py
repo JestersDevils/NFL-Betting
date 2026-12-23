@@ -375,7 +375,7 @@ def help_page():
 def tuning_page():
     from flask import current_app
     from ..model import tuning
-    from ..trading import strategies
+    from ..trading import edgecheck, strategies
     trading = current_app.config.get("TRADING_ENABLED")
     strat, stats, mode = None, {}, None
     if trading:
@@ -386,7 +386,8 @@ def tuning_page():
         stats = ENGINE.strategy_stats(mode)
     return render_template("tuning.html", groups=tuning.grouped(), trading=trading, strategies=strat,
                            stats=stats, mode=mode, overlays=strategies.OVERLAYS,
-                           calib=db.get_meta("calibration_fit"), calib_status=db.get_meta("calibration_status") or {})
+                           calib=db.get_meta("calibration_fit"), calib_status=db.get_meta("calibration_status") or {},
+                           edge=edgecheck.view() if strat is not None else None)
 
 
 @bp.post("/tuning/calibration/run")

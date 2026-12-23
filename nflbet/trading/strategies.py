@@ -35,6 +35,10 @@ Research behind each one (see README -> Strategies):
                calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
                each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
                requiring agreement guards against one stale or broken input.
+Edge check (edgecheck.py), applied to every strategy that prices from the sportsbook line or a model shifting it:
+  measured on 493 games (2025-26), disagreeing with Kalshi on a spread was worth nothing (buying those "edges" at
+  the ask lost 2-6c a contract), and on totals little close to kickoff. Only the share of a disagreement that has shown up in
+  results counts toward the edge.
 Risk overlays used by all strategies:
   Diercks, Katz & Wright, "Kalshi and the Rise of Macro Markets" (2026): tails and illiquid markets are
     noisy -> max bid/ask spread and min volume filters.
@@ -42,6 +46,8 @@ Risk overlays used by all strategies:
     before settlement -> no trading inside the kickoff cutoff (model is pre-game only anyway).
   Moshrefi, "Prices, Probabilities, and Parlays" (2026): multi-leg parlays are systematically overpriced
     and price must be read together with time to expiry -> only single-game contracts are ever bought.
+  Checked on NFL parlays (24,500 trades, 15 Sundays of 2026): winner-only parlays cost 0.4% too much with 2 legs,
+    3.7% with 5-6 and 18% with 10+.
   "Prediction Arena" (2026): frontier AI models trading live on Kalshi lost money -> conservative
     defaults, a drawdown stop and a daily loss limit.
 """
@@ -50,7 +56,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import db
 from ..model import tuning
-from . import calibration, leadlag, markets
+from . import calibration, edgecheck, leadlag, markets
 
 # ------------------------------------------------------------------ parameter registry
 COMMON = {
@@ -352,7 +358,8 @@ STRATEGIES["combo"] = {
                "that pulls toward the market) and, optionally, large-trade order flow. A weight of 0 drops a "
                "signal. It trades only when enough signals are present and enough of them independently say "
                "the side is underpriced after fees, with no more than the allowed number saying it is "
-               "overpriced. The Kalshi anchor does not vote, because the mid is always below the ask.",
+               "overpriced. The Kalshi and Polymarket prices do not vote: they are nearly the same price, and a mid is "
+               "always below the ask.",
     "order": "take", "default_on": False,
     "params": {
         **_c(min_ev=0.02, min_edge=0.02),
@@ -372,8 +379,18 @@ STRATEGIES["combo"] = {
     },
 }
 
+# strategies whose probability comes from the sportsbook line or a model that shifts it: count only the proven part of
+# their disagreement with Kalshi. Not lead_lag (sells within the hour, has its own test), longshot or flow (they start
+# from Kalshi's price), nor the in-game models.
+EDGE_CHECKED = ("ev_model", "maker", "book_gap", "matchup", "lstm", "combo")
+for _sid in EDGE_CHECKED:
+    STRATEGIES[_sid]["params"]["edge_check"] = dict(
+        d=1, lo=0, hi=1, step=1, label="Edge check: count only the proven part of an edge (1 = yes)",
+        help="see the edge check table on the Tuning page. 0 = take the strategy's probability at face value")
+
+
 OVERLAYS = ("Diercks, Katz & Wright (2026): spread/volume filters; Dai, Jia & Yu (2026): no trading near "
-            "settlement; Moshrefi (2026): single-game contracts only; Prediction Arena (2026): drawdown stop.")
+            "settlement; Moshrefi (2026): single-game contracts only, no parlays; Prediction Arena (2026): drawdown stop.")
 
 
 # every strategy can be limited to some bet types (Live trading page buttons, Tuning page)
@@ -477,6 +494,9 @@ def mid(c):
 
 
 SIGNALS = ("model", "books", "poly", "market", "flow")
+# market prices pooled as anchors but given no vote. Polymarket's NFL prices sit within about half a cent of Kalshi's
+# (550+ games, 2025-26), so like the Kalshi mid it is below the ask nearly always and would veto almost every trade.
+ANCHORS = ("market", "poly")
 SIGNAL_NAMES = {"model": "EV model", "books": "Sportsbooks", "poly": "Polymarket", "market": "Kalshi (calibrated)",
                 "flow": "Order flow"}
 
@@ -509,10 +529,26 @@ def signals(c, env):
     return out
 
 
+def check_edge(c, p_yes, env, cfg):
+    """Move a strategy's P(YES) toward Kalshi's mid, keeping only the proven share of the difference (edgecheck.py).
+    -> (p, note), or (p, None) when the check is off or there is no two-sided quote to compare with."""
+    m = mid(c)
+    if not cfg.get("edge_check") or m is None or p_yes is None:
+        return p_yes, None
+    if "_edge" not in env:
+        env["_edge"] = edgecheck.load()
+    w = edgecheck.weight(c["kind"], hours_to(env["games"][c["game_id"]]["kickoff"]), env["_edge"])
+    p = m + w * (p_yes - m)
+    return p, f"edge check: YES {p_yes * 100:.1f}c vs Kalshi {m * 100:.1f}c, {w * 100:.0f}% counted -> {p * 100:.1f}c"
+
+
 def candidate(sid, cfg, env, c, side, price, p, fee_rate, order, why, book_side=None, api_price=None, size=None,
               needs_model=False):
     """Uniform candidate order. price = cost per contract of the side bought (YES or NO)."""
     g = env["games"][c["game_id"]]
+    p_yes, note = check_edge(c, p if side == "YES" else 1 - p, env, cfg)
+    if note:
+        p, why = p_yes if side == "YES" else 1 - p_yes, f"{why} · {note}".lstrip(" ·")
     k = price + markets.fee(100, price, fee_rate) / 100     # all-in per contract (100-lot fee estimate)
     phi = (1 - k) / k
     if book_side is None:                                   # taking: YES lifts the ask, NO hits the bid
@@ -676,18 +712,23 @@ def run_maker(cfg, env):
             continue
         vol_edge = cfg["vol_mult"] * (sigma or 0) * fair * (1 - fair) * math.sqrt(cfg["ttl_min"] / 60)
         need = cfg["min_edge"] + vol_edge
-        why = f"fair {fair:.3f}; vol edge {vol_edge * 100:.1f}c" + ("" if sigma is not None else " (no vol history yet)")
+        note = None
+        if cfg["use_model"]:
+            fair, note = check_edge(c, fair, env, cfg)      # before quoting: the resting price is set from it
+        why = f"fair {fair:.3f}; vol edge {vol_edge * 100:.1f}c" + ("" if sigma is not None else " (no vol history yet)") + \
+            (f" · {note}" if note else "")
         # buy YES: rest a bid at most best bid + improve, below the ask, and at least `need` under fair
+        quoted = {**cfg, "edge_check": 0}                   # already applied to fair
         yes_px = math.floor(min(bid + cfg["improve"], ask - 0.01, fair - need) * 100 + 1e-9) / 100
         if yes_px >= 0.01 and yes_px >= bid - 1e-9:
-            o = candidate("maker", cfg, env, c, "YES", yes_px, fair, env["fee_make"], "make", why,
+            o = candidate("maker", quoted, env, c, "YES", yes_px, fair, env["fee_make"], "make", why,
                           book_side="bid", api_price=yes_px, needs_model=bool(cfg["use_model"]))
             o["min_edge"] = need
             out.append(o)
         # buy NO: rest a YES ask at least best ask - improve, above the bid; NO cost = 1 - that price
         ask_px = math.ceil(max(ask - cfg["improve"], bid + 0.01, fair + need) * 100 - 1e-9) / 100
         if ask_px <= 0.99 and ask_px <= ask + 1e-9:
-            o = candidate("maker", cfg, env, c, "NO", round(1 - ask_px, 4), 1 - fair, env["fee_make"], "make", why,
+            o = candidate("maker", quoted, env, c, "NO", round(1 - ask_px, 4), 1 - fair, env["fee_make"], "make", why,
                           book_side="ask", api_price=ask_px, needs_model=bool(cfg["use_model"]))
             o["min_edge"] = need
             out.append(o)
@@ -806,7 +847,7 @@ def run_combo(cfg, env):
         brief = ", ".join(f"{k} {v:.3f}" for k, (v, _) in used.items())
         for o in take_sides("combo", cfg, env, c, p, "", needs_model="model" in used or "books" in used):
             k_all = o["price"] + markets.fee(100, o["price"], o["fee_rate"]) / 100
-            votes = {k: (v if o["side"] == "YES" else 1 - v) for k, (v, _) in used.items() if k != "market"}
+            votes = {k: (v if o["side"] == "YES" else 1 - v) for k, (v, _) in used.items() if k not in ANCHORS}
             agree = sum(1 for v in votes.values() if v > k_all)
             disagree = sum(1 for v in votes.values() if v < o["price"])
             if agree < cfg["min_agree"] or disagree > cfg["max_disagree"]:

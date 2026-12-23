@@ -445,6 +445,11 @@ def fit():
     t = tuning.get()
     res["bands"] = returns_by_band(rows, t["kalshi_fee_rate"], t["kalshi_maker_fee_rate"])
     db.set_meta("calibration_fit", res)
+    try:
+        from . import edgecheck
+        edgecheck.study()
+    except Exception:  # noqa: BLE001  the calibration result stands on its own
+        log.exception("edge check failed")
     return res
 
 

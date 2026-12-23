@@ -193,6 +193,37 @@ class MakerFirstTest(unittest.TestCase):
         self.assertAlmostEqual(rows["auto"]["pnl"], total * 0.6)
         self.assertAlmostEqual(rows["manual"]["pnl"], total * 0.4)
 
+    def test_export_page_and_csvs(self):
+        import csv
+        import io
+
+        from nflbet import create_app
+        from nflbet.trading import web
+        self.e.execute(opp(p=0.60), 10, "auto", maker_first=False)
+        self.e.contracts[T].update(yes_bid=0.60, yes_ask=0.62)
+        self.e.close_position(self.e.portfolio()["positions"][0], "take-profit")
+        self.e.execute({**opp(p=0.60), "description": "=HYPERLINK(\"x\")"}, 3, "manual", maker_first=False)
+        app = create_app(trading=True)
+        with mock.patch.object(web, "ENGINE", self.e), app.test_client() as c:
+            page = c.get("/trading/export?mode=paper")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Download orders CSV", page.data)
+            files = {}
+            for kind in ("orders", "trades", "open"):
+                r = c.get(f"/trading/export/{kind}.csv?mode=paper")
+                self.assertEqual(r.status_code, 200)
+                self.assertIn("attachment", r.headers["Content-Disposition"])
+                files[kind] = list(csv.DictReader(io.StringIO(r.data.decode("utf-8-sig"))))
+            self.assertEqual(c.get("/trading/export/nope.csv").status_code, 404)
+        self.assertEqual(len(files["orders"]), 3)
+        self.assertEqual(len(files["trades"]), 1)
+        self.assertEqual(len(files["open"]), 1)
+        trade_pnl = float(files["trades"][0]["pnl"])
+        close = next(r for r in files["orders"] if r["source"] == "take-profit")
+        self.assertAlmostEqual(float(close["pnl"]), trade_pnl, places=4)
+        self.assertEqual(files["trades"][0]["result"], "take-profit")
+        self.assertTrue(next(r for r in files["orders"] if r["source"] == "manual")["contract"].startswith("'="))
+
     def test_demo_close_goes_at_the_market(self):
         self.e.save_settings(mode="demo")
         cl = mock.Mock()
