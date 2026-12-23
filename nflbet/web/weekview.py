@@ -1,9 +1,7 @@
 """This week tab: any season and week (the app's own games when it has loaded that week, otherwise the nflverse
 schedule with closing lines and results), and any strategy's view of every game: its call, what it would buy now,
 its backtest trades for past weeks, the orders it placed and their P&L."""
-import threading
 import time
-from datetime import datetime, timezone
 
 from .. import db
 
@@ -87,46 +85,6 @@ def _wl(x):
     return {"W": "won", "L": "lost", "P": "push"}.get(x, x)
 
 
-_OOS_LOCK = threading.Lock()
-
-
-def compute_matchup_oos():
-    """The matchup model's out-of-sample calls for every game since 2014 (slow: about a minute), saved daily."""
-    from ..model import matchup
-    if not _OOS_LOCK.acquire(blocking=False):
-        return None
-    try:
-        m, _ = matchup.get(_ctx()["games"])
-        oos = {gid: {"ps": float(r["ps"]), "pt": float(r["pt"])} for gid, r in (m.oos(first_test=2014) if m else {}).items()}
-        db.set_meta("matchup_oos", {"day": datetime.now(timezone.utc).date().isoformat(), "oos": oos})
-        _CACHE.pop("matchup_oos", None)
-        return len(oos)
-    finally:
-        _OOS_LOCK.release()
-
-
-def _matchup_oos():
-    """Saved out-of-sample calls; refreshed in the background once a day (the page never waits for it)."""
-    saved = _cached("matchup_oos", lambda: db.get_meta("matchup_oos") or {}, ttl=300)
-    if saved.get("day") != datetime.now(timezone.utc).date().isoformat():
-        threading.Thread(target=compute_matchup_oos, daemon=True).start()
-    return saved.get("oos") or {}
-
-
-def _matchup_now(nv):
-    """Matchup model's misses for an upcoming game with today's injury report."""
-    from ..model import matchup
-    m, fit = matchup.get(_ctx()["games"])
-    if not m or not fit or not nv.get("espn"):
-        return None
-    inj = db.query("SELECT team, player, position, status FROM injuries WHERE game_id=?", (nv["espn"],))
-    depth = {}
-    for r in db.query("SELECT team, gsis_id FROM nflv_depth WHERE pos='QB' ORDER BY team, rank"):
-        depth.setdefault(r["team"], []).append(r["gsis_id"])
-    f = matchup.upcoming_features(m, nv, inj, depth)
-    return None if not f else m.predict(f, fit)
-
-
 def _calls(sid, c, nv, season, stype, week):
     """What the strategy says about this game (list of short lines)."""
     out = []
@@ -149,17 +107,6 @@ def _calls(sid, c, nv, season, stype, week):
         elif c.get("lstm"):
             l = c["lstm"]
             out.append(f"{l['winner']} {l['win_p'] * 100:.0f}% · {home} {l['home_spread']:+.1f} · O/U {l['total']:.1f}")
-    if sid == "matchup" and nv:
-        r = _matchup_oos().get(nv["game_id"])
-        ps, pt = (r["ps"], r["pt"]) if r else ((_matchup_now(nv) or (None, None)) if res is None else (None, None))
-        if ps is not None:
-            side = home if ps > 0 else away
-            txt = f"spread miss {ps:+.1f} ({side}), total miss {pt:+.1f} ({'over' if pt > 0 else 'under'})"
-            if res is not None and line is not None:
-                ats = (res - line) * (1 if ps > 0 else -1)
-                ou = (tot - tline) * (1 if pt > 0 else -1) if tot is not None and tline is not None else 0
-                txt += f" · ATS {'won' if ats > 0 else 'lost' if ats < 0 else 'push'}, O/U {'won' if ou > 0 else 'lost' if ou < 0 else 'push'}"
-            out.append(("out of sample: " if r else "now: ") + txt)
     if sid.startswith("inplay"):
         from ..model import inplay
         bt = db.get_meta(inplay.mkey(sid, "backtest")) or {}

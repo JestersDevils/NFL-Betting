@@ -140,7 +140,7 @@ def game_ladder(gid):
 # ---------------------------------------------------------------- trade export
 def _strategy_name(sid):
     from . import strategies
-    return strategies.STRATEGIES.get(sid, {}).get("name", sid or "") if sid else ""
+    return strategies.name(sid)
 
 
 ORDER_COLS = [

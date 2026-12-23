@@ -29,7 +29,7 @@ from ..config import Config
 from ..model import predictor, tuning
 from ..services import context
 from ..services.refresh import build_context, upcoming_games
-from . import leadlag, markets, strategies
+from . import markets, strategies
 from .client import KalshiClient, KalshiError
 
 log = logging.getLogger("nflbet.trading")
@@ -220,7 +220,6 @@ class Engine:
         fee_take, fee_make = self.fee_rates()
         env = {"contracts": contracts, "games": games, "model_p": model_p, "market": market,
                "fee_take": fee_take, "fee_make": fee_make, "news": self._news(), "hist": self._hist(),
-               "matchup": self._matchup(gctxs, ctx) if strategies.settings()["matchup"]["enabled"] else {},
                "lstm": self._lstm(gctxs, ctx, market)}
         opps, errors = strategies.generate(env)
         if self.lstm_error:
@@ -236,7 +235,7 @@ class Engine:
 
     @staticmethod
     def _market_only(gid, gctx, ctx):
-        """Sportsbook-only view (for the book_gap strategy): de-vigged moneyline and the paper's F at the
+        """Sportsbook-only view (the sportsbook signal): de-vigged moneyline and the paper's F at the
         consensus line with no other signal mixed in."""
         cons = db.query_one("SELECT fetched_at FROM consensus WHERE game_id=? ORDER BY fetched_at DESC LIMIT 1", (gid,))
         s, tau = predictor.snap(gctx.get("market_line")), predictor.snap(gctx.get("market_total"))
@@ -258,28 +257,6 @@ class Engine:
             log.exception("LSTM predictions failed")
             self.lstm_error = f"{type(e).__name__}: {e}"
             return {}
-
-    @staticmethod
-    def _matchup(gctxs, ctx):
-        """Personnel matchup model's predicted miss vs the sportsbook spread / total for each upcoming game."""
-        from ..model import matchup
-        m, fit = matchup.get(ctx["games"])
-        if not fit:
-            return {}
-        depth = {}
-        for r in db.query("SELECT team, gsis_id FROM nflv_depth WHERE pos='QB' ORDER BY team, rank"):
-            depth.setdefault(r["team"], []).append(r["gsis_id"])
-        out = {}
-        for gid, gctx in gctxs.items():
-            nv = ctx["by_espn"].get(gid)
-            f = matchup.upcoming_features(m, nv, gctx.get("injuries") or [], depth) if nv else None
-            if not f:
-                continue
-            ps, pt = m.predict(f, fit)
-            top = lambda kind: ", ".join(f"{matchup.FEAT_NAMES[k]} {v:+.1f}" for k, v in sorted(  # noqa: E731
-                m.contributions(f, fit, kind).items(), key=lambda kv: -abs(kv[1]))[:2])
-            out[gid] = {"d_margin": ps, "d_total": pt, "why_spread": top("spread"), "why_total": top("total")}
-        return out
 
     @staticmethod
     def _book_p(c, g, mk):
@@ -1162,7 +1139,6 @@ class Engine:
             self.manage_resting(s)
             self.run_maker_fallbacks(s)
             self.run_exits(s, port)
-            self.run_hold_exits(s, self.portfolio())
             port = self.portfolio()
             placed = 0
             if s["auto"] and not s["killed"]:
@@ -1350,40 +1326,6 @@ class Engine:
                          "AND status IN ('filled','partial') AND description NOT LIKE 'CLOSE %' ORDER BY ts DESC LIMIT 1",
                          (s["mode"], pos["ticker"], pos["side"]))
         return (r["strategy"], r["ts"]) if r else (None, None)
-
-    def run_hold_exits(self, s, port):
-        """Measured lead-lag positions: sell after the holding time, or early once Kalshi's mid has reached the books'
-        probability. Runs whether or not auto-trading is on, like the other exits; never while the kill switch is on."""
-        if s["killed"]:
-            return []
-        cfg = strategies.settings()["lead_lag"]
-        now = datetime.now(timezone.utc)
-        done = []
-        for pos in port["positions"]:
-            sid, opened = self._opened(s, pos)
-            if sid != "lead_lag" or not opened:
-                continue
-            c = self._quote(pos["ticker"])
-            kind = (c or {}).get("kind") or pos.get("kind") or "game"
-            hold = leadlag.hold_minutes(cfg, kind)
-            age = (now - datetime.fromisoformat(opened)).total_seconds() / 60
-            why = None
-            if age >= hold:
-                why = f"lead-lag hold of {hold:g} min reached ({age:.0f} min)"
-            elif cfg["exit_on_catch_up"] and c and c.get("book_p") is not None:
-                m = strategies.mid(c)
-                if m is not None:
-                    fair = c["book_p"] if pos["side"] == "YES" else 1 - c["book_p"]
-                    mid_side = m if pos["side"] == "YES" else 1 - m
-                    if mid_side >= fair:
-                        why = f"Kalshi caught up: mid {mid_side * 100:.0f}c vs books {fair * 100:.0f}c"
-            if not why:
-                continue
-            rec = self.close_position(pos, "lead-lag exit")
-            db.execute("UPDATE trade_orders SET why=? WHERE id=(SELECT MAX(id) FROM trade_orders)", (why,))
-            log.info("lead-lag exit %s %s -> %s (%s)", pos["ticker"], pos["side"], rec["status"], why)
-            done.append(rec)
-        return done
 
     def set_exit_rule(self, ticker, side, form):
         s = self.settings()

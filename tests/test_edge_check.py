@@ -102,8 +102,8 @@ class StrategyTest(Base):
         self.assertAlmostEqual(o["p"], 0.45 + 0.5 * 0.20)         # once: 55c, not 50c
         self.assertEqual(o["why"].count("edge check"), 1)
 
-    def test_longshot_and_flow_are_not_touched(self):
-        for sid in ("longshot", "flow", "lead_lag", "inplay"):
+    def test_longshot_and_inplay_are_not_touched(self):
+        for sid in ("longshot", "inplay"):
             self.assertNotIn("edge_check", strategies.settings()[sid])
 
     def test_polymarket_does_not_veto_combo(self):

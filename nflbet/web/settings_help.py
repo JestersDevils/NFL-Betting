@@ -48,8 +48,7 @@ LIMITS = {
                    "Wright (2026) find Kalshi prices are least reliable in illiquid markets. Applies to orders that "
                    "take liquidity; maker orders rest inside the spread and are exempt."),
     "min_volume": ("Skip contracts that have traded fewer than this many contracts.",
-                   "Low-volume contracts have stale or easily moved prices. 0 = no filter. The Sportsbook-leads "
-                   "strategy has its own, usually higher, volume minimum."),
+                   "Low-volume contracts have stale or easily moved prices. 0 = no filter."),
     "cutoff_min": ("No new orders this many minutes before kickoff; resting orders are cancelled.",
                    "The model is pre-game only, and prices just before settlement are where distortion and "
                    "manipulation concentrate (Dai, Jia & Yu, 2026). Resting maker orders are cancelled once inside "
@@ -218,53 +217,6 @@ STRATEGY = {
                             "news window.",
                             "A sharp sportsbook move is news the Kalshi book may not have caught up with. 0 = off."),
     },
-    "book_gap": {
-        "max_age_min": ("Ignore sportsbook prices older than this many minutes.",
-                        "Stale odds look like a gap that has already closed. Match this to how often odds refresh "
-                        "(Settings → Pull odds every)."),
-        "min_volume": ("Only trade Kalshi contracts with at least this much volume.",
-                       "Ng, Peng, Tao & Zhou find lead-lag works when both markets are liquid."),
-        "lead_window_min": ("Only trade right after the sportsbooks move (minutes; 0 = any gap).",
-                            "On: the sportsbook probability must have moved by at least the minimum within this "
-                            "window, and Kalshi must have moved less than the catch-up share. Trades only in the "
-                            "direction of the move. Off: any gap past the thresholds is traded."),
-        "lead_min_move": ("Minimum sportsbook move for the lead-lag trigger.", "In probability, e.g. 0.03 = 3 points."),
-        "lead_catch": ("Kalshi must have moved less than this share of the sportsbook move.",
-                       "0.5 = Kalshi has covered less than half the move, so there is still room to catch up."),
-    },
-    "lead_lag": {
-        "require_lead": ("1 = trade a kind (game winners, spreads, totals) only while the measurement says the "
-                         "sportsbooks lead Kalshi and buying the gap has paid after fees.",
-                         "The measurement uses this app's own Kalshi scans next to the sportsbook consensus over the "
-                         "last 4 days, before kickoff. 0 trades the gap whatever it says, which is useful only to test "
-                         "it in paper."),
-        "max_age_min": ("Only buy within this many minutes after the sportsbook probability last changed.",
-                        "The lead is short-lived: once Kalshi has had time to react, the gap is usually gone. The "
-                        "measurement applies the same rule, so its result is what this setting would have made."),
-        "min_move": ("A sportsbook move at least this big (in probability) counts as an update in the who-leads test.",
-                     "Smaller moves are mostly rounding in the odds and say little about who leads."),
-        "min_trades": ("A holding time needs at least this many test trades before it can be called profitable.", ""),
-        "refresh_min": ("How often the measurement is re-run in the background.", "It reads only the database."),
-        "hold_min": ("Sell after this many minutes. 0 = use the holding time the measurement found most profitable.",
-                     "The measurement tests 5, 15, 30, 60 and 120 minutes, after Kalshi's fees in and out."),
-        "default_hold_min": ("Holding time used until the measurement has found a profitable one.", ""),
-        "exit_on_catch_up": ("1 = sell early once Kalshi's mid has reached the books' probability.",
-                             "The gap has closed, so there is nothing left to wait for."),
-        "min_volume": ("Only trade Kalshi contracts with at least this much volume.", ""),
-    },
-    "flow": {
-        "lookback_min": ("Minutes of recent Kalshi trades to read.", "Shorter reacts faster, longer is less noisy."),
-        "big_size": ("A trade of at least this many contracts counts as 'large'.",
-                     "Ng et al. find the imbalance of large trades, not all trades, predicts returns."),
-        "min_imbalance": ("Minimum |buy YES − buy NO| ÷ total among large trades.",
-                          "1 = every large trade on one side. Higher is a stronger, rarer signal."),
-        "min_big_volume": ("Minimum total large-trade volume before acting.", "Avoids reading a single print as flow."),
-        "drift": ("How far the price is expected to keep moving, scaled by imbalance.",
-                  "p = mid + drift × imbalance. This is the strategy's whole edge, so set it from your CLV results."),
-        "max_markets": ("How many contracts (by volume) to check each scan.",
-                        "Each needs a call to Kalshi's trades API, so more makes scans slower."),
-        "model_agree": ("1 = skip if the EV model says the side is overpriced.", "Filters flow that fights the model."),
-    },
     "combo": {
         "w_model": ("Weight of the EV model in the pooled probability (0 = ignore).",
                     "Signals are combined by averaging log-odds with these weights. Only the ratios matter."),
@@ -277,8 +229,6 @@ STRATEGY = {
         "w_market": ("Weight of the calibrated Kalshi mid, which anchors toward the market.",
                      "Pulls the pooled probability back toward Kalshi's own price, the cautious choice since the "
                      "calibration study found Kalshi prices well calibrated. It never votes (see below)."),
-        "w_flow": ("Weight of large-trade order flow (0 = off; on makes scans slower).",
-                   "Uses the Order-flow strategy's look-back, size and drift settings."),
         "book_max_age_min": ("Ignore sportsbook and Polymarket prices older than this many minutes.",
                              "Stale inputs disagreeing with a live Kalshi book is the most common false signal."),
         "min_signals": ("Minimum number of signals present, the Kalshi anchor included.",
@@ -425,7 +375,7 @@ SETTINGS = {
     "regions": ("Which bookmaker regions to pull: us, us2, uk, eu, au.",
                 "Each region costs one credit per market per pull. Add 'eu' to get Pinnacle, the sharpest book."),
     "interval": ("Minutes between Odds API pulls.",
-                 "Shorter catches line moves sooner (the Sportsbook-leads strategy needs this) but uses more credits."),
+                 "Shorter catches line moves sooner but uses more credits."),
 }
 
 

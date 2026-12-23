@@ -61,7 +61,7 @@ Two ways to run it on a Mac:
 - **This week**: every game with the home spread and total (open → now), sportsbook, Kalshi and ESPN FPI win %, model pick and fair line, the best spread, total and moneyline bets with expected profit, weather, key injuries, and results. Positive-EV bets are listed at the top.
   - **Pick any season and week** (every nflverse season, weeks 1-18 and the playoffs). Weeks the app followed show everything. Other weeks show the nflverse schedule with closing lines, results and the weather.
   - **Pick a strategy** to add its view of every game and a summary for the week:
-    - **Its call.** Main model: pick and fair line. LSTM: walk-forward pick, ATS and over/under, graded. Personnel matchup: out-of-sample misses since 2014, graded, or today's call for upcoming games. In-game models: backtest trades for 2026 weeks and live decisions during games.
+    - **Its call.** Main model: pick and fair line. LSTM: walk-forward pick, ATS and over/under, graded. In-game models: backtest trades for 2026 weeks and live decisions during games.
     - **What it would buy now.**
     - **Its orders and the closed P&L for each game.**
     - **Its backtest result for that week**, where it has one.
@@ -159,7 +159,7 @@ Buying at price c with fee f pays $1 if the contract wins. That means φ = (1 �
 **Limits checked on every order** (all editable on the screen):
 - stake per trade, max $ per game, max positions per game, max total exposure
 - daily loss limit (halts auto-trading)
-- minimum EV, minimum edge (after the real fee for that order size) and price band, set **per strategy** on the Tuning page. For Model EV the default band is 20–80¢, because deep-tail longshots mostly reflect error in the model's distribution shape, which the paper doesn't validate
+- minimum EV, minimum edge (after the real fee for that order size) and price band, set **per strategy** on the Tuning page. For Expected Value the default band is 20–80¢, because deep-tail longshots mostly reflect error in the model's distribution shape, which the paper doesn't validate
 - max bid/ask spread to take and minimum contract volume
 - max drawdown from peak equity since auto-trading was last turned on (halts auto-trading)
 - trading stops a set number of minutes before kickoff
@@ -201,17 +201,16 @@ Saving re-runs predictions in the background. Changing the Elo or distribution s
 
 | Strategy | Idea | Source |
 |---|---|---|
-| Model EV | The original: price contracts with the blended model distribution, take when EV after fees clears the bar | Dmochowski (2023), PLoS ONE |
+| Expected Value | The original: price contracts with the blended model distribution, take when EV after fees clears the bar | Dmochowski (2023), PLoS ONE |
 | Favorite-longshot fade | Model-free recalibration p = logistic(slope × logit(price)); slope > 1 means cheap contracts are overpriced. The bias is scaled down as kickoff nears. Buys NO only by default | Bürgi, Deng & Whelan, *Makers and Takers* (2025/26); Le, *Decomposing Crowd Wisdom* (2026); Becker (2026) |
 | Passive maker quotes | Rest limit orders inside the spread below fair value and pay the maker fee only when filled. Required edge widens with the contract's logit-space belief volatility; quoting pauses after jumps | Bürgi, Deng & Whelan (takers lose far more than makers); Becker (2026); Dalen, *Toward Black-Scholes for Prediction Markets* (2025) |
-| Sportsbook leads Kalshi | Use only the de-vigged sportsbook consensus (and the paper's F at the consensus line) as the leading price; buy Kalshi when it lags by more than the gap | Ng, Peng, Tao & Zhou, *Price Discovery and Trading in Modern Prediction Markets* (SSRN) |
-| Measured lead-lag | Measures on the app's own scan history whether Kalshi follows the sportsbooks after their odds move, and trades the gap only for the kinds where the books lead and buying the gap has paid after fees; sells after the most profitable measured holding time or once Kalshi has caught up | Measured here (see below); Ng, Peng, Tao & Zhou |
-| Large-trade order flow | Follow lopsided buying by large prints in recent Kalshi trades, optionally only when the model doesn't disagree | Ng, Peng, Tao & Zhou |
-| Combined signals | Pools the model, sportsbook, Polymarket, calibrated-Kalshi and (optionally) order-flow probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
+| Combined signals | Pools the model, sportsbook, Polymarket, and calibrated-Kalshi probabilities by weighted log-odds, then trades only when enough signals are present, enough of them independently show an edge after fees, and few enough say the side is overpriced | Standard forecast pooling over the signals above |
+
+Removed in December 2026: Sportsbook leads Kalshi, Measured lead-lag, Large-trade order flow and Personnel matchup. Their past orders and trades keep their names, marked "(removed)". The personnel matchup model itself stays, because the LSTM and the in-game models use its calls as inputs.
 
 ### Edge check: how much of a disagreement with Kalshi is real
 
-`nflbet/trading/edgecheck.py`, on by default in Model EV, Passive maker, Sportsbook leads Kalshi, Personnel matchup, LSTM and Combined signals (*Edge check* on the Tuning page, 0 = off). These strategies price contracts from the sportsbook line, or from a model that shifts it, and see an edge whenever they differ from Kalshi. The check measures how much of that difference came true on every settled contract of the calibration study, takes off one standard error (clustered by game), and lets the strategy keep only that share: price = Kalshi mid + share × (strategy − mid).
+`nflbet/trading/edgecheck.py`, on by default in Expected Value, Passive maker, LSTM and Combined signals (*Edge check* on the Tuning page, 0 = off). These strategies price contracts from the sportsbook line, or from a model that shifts it, and see an edge whenever they differ from Kalshi. The check measures how much of that difference came true on every settled contract of the calibration study, takes off one standard error (clustered by game), and lets the strategy keep only that share: price = Kalshi mid + share × (strategy − mid).
 
 December 2026, 493 games of 2025-26. Profit is per contract, buying at the ask with the taker fee and holding to settlement; the distributions were fit on seasons before 2025:
 
@@ -235,20 +234,6 @@ Related tests from the same work, which led to no new strategy:
 | Rest orders on the main spread and total, 6 h to 30 min before kickoff (39,767 trades) | Against the last pregame mid, after the maker fee: spreads −0.01¢ ± 0.27, totals −0.35¢ ± 0.59 per contract |
 | Bollinger-band reversals on moneylines (464 games) | −3.2¢ per contract in play after costs |
 | Sell NFL parlays | Winner-only parlays are overpriced (0.4% with 2 legs, 18% with 10 or more), but sellers of NFL parlays kept 2.7% ± 14.9 of stakes and won on 9 of 15 Sundays. Not built |
-
-### Personnel matchup (hold to settlement)
-
-`nflbet/model/matchup.py`, strategy `matchup` (off by default). From games already played it rates each unit: pass and rush offence against the opponent's pass and rush defence (EPA per play), sack rates, turnovers and pace. It also rates the starting QB's own form against the QBs behind the team's recent numbers, and the production of players ruled out (ESPN plus insider reports). A ridge regression, refit season by season on earlier seasons only, predicts how far the result will land from the sportsbook spread and total. Contracts are priced with the paper's line-conditional distribution at the sportsbook line, shifted by that predicted miss. The strategy buys only the side the matchup favours, only when the miss is at least the minimum gap, and only when the sportsbook line alone would not already show the edge. Its positions skip the global take-profit and stop-loss and ride to settlement; a rule set on the position itself still applies.
-
-Backtest (December 2026), all out of sample:
-
-| Test | Result |
-|---|---|
-| Predicted vs actual miss, 3,502 games 2014-2026 | correlation -0.02 (spread), -0.01 (total); ATS 47-53% at every threshold vs 52.4% break-even at -110 |
-| Stats-only margin vs closing line | MAE 10.3 vs 9.9; any blend of the two is worse than the line alone |
-| Kalshi prices, held to settlement, 2025-26 | -8.3% per $1 (600 contracts, 95 games, 2 h before kickoff); -15.3% (24 h) |
-
-The market already prices what these statistics know, so the strategy stays off. It is there to show its reasoning on live games and to be re-tested as seasons are added.
 
 ### LSTM game model (10 min before kickoff, hold to settlement)
 
@@ -287,7 +272,7 @@ All models use the same weather source, Open-Meteo, at the home stadium, average
 How each model uses it:
 
 - **Main model**: the tuned adjustments to the expected total (Tuning page: wind, rain or snow, cold), as before.
-- **Personnel matchup**: wind, precipitation and cold are inputs to its totals regression. Fitted through 2025, it takes 2.2 points off the total per 10 mph of wind and 3 points per quarter-inch of rain or snow, beyond what the closing line already priced.
+- **Personnel matchup model** (an input to the LSTM and in-game models): wind, precipitation and cold are inputs to its totals regression. Fitted through 2025, it takes 2.2 points off the total per 10 mph of wind and 3 points per quarter-inch of rain or snow, beyond what the closing line already priced.
 - **LSTM**: temperature, wind, precipitation and snow join the game's static inputs (dome was already one).
 - **In-game models**: the state network gets the five weather inputs, plus wind and rain scaled by the time left, because weather matters less as the game runs out. The four models that review the other strategies get the same five inputs.
 
@@ -322,8 +307,7 @@ Each signal gives its own probability that the contract pays out:
 - the EV model;
 - the de-vigged sportsbook consensus;
 - the matching Polymarket mid;
-- the Kalshi mid, after the calibration study's correction;
-- large-trade order flow, which is optional.
+- the Kalshi mid, after the calibration study's correction.
 
 The pooled probability is the weighted average of their log-odds, and a weight of 0 drops a signal. Sportsbook and Polymarket prices are used only if they are fresher than the age limit.
 
@@ -386,26 +370,7 @@ The Favorite-longshot and Maker strategies use the fitted curve when "Use the fi
 
 - **De-vig method:** proportional, **Shin** (the default), or power. Shin's method shrinks longshots more, matching the favorite-longshot bias (Shin 1993; Štrumbelj 2014).
 - **Sharp-book weight:** Pinnacle, Circa, LowVig, BetOnline and Bookmaker count N× a retail book in the consensus. Spreads and totals use a weighted median; moneylines a weighted mean in log-odds. Pinnacle requires adding the `eu` region in Settings, which costs extra credits.
-- **Lead-lag trigger** (Sportsbook leads Kalshi strategy): optionally trade only when the sportsbook probability moved within a window and Kalshi has not followed. It uses the engine's own history of both prices, so its resolution is limited by how often odds refresh.
 - Changing the de-vig method or sharp weight re-derives the stored prices without spending Odds API credits.
-
-### Measured lead-lag
-
-The engine saves Kalshi's bid / ask on every scan (about once a minute) next to the sportsbook-only probability of the
-same contract (`kalshi_ticks`, kept 4 days). The strategy measures on that history, in the background every
-*Re-measure every* minutes, separately for game winners, spreads and totals, before kickoff only:
-- **Who leads**: the sportsbook odds are pulled every few hours, so the books' probability changes in steps. For every
-  step of at least *Book move that counts as an update*, how much of that move had Kalshi already made in the hour
-  before, and how much did it make in the hour after? Mostly after = the sportsbooks lead. (Mostly before can also
-  mean the books moved some time before the pull saw it; the pull times cannot tell those apart.)
-- **Trading test** (no orders): within *Sportsbook update no older than* of an update, buy the Kalshi side that is
-  cheaper than the books by the minimum edge after the taker fee, and sell at the bid 5, 15, 30, 60 or 120 minutes
-  later, fees both ways. That is the strategy's own entry rule, so the average is what it would have made.
-- It trades a kind only while that kind's verdict is "Sportsbooks lead" and at least one holding time made money over
-  *Test trades needed* trades (set *Only while measured* to 0 to test it regardless, in paper).
-- **Exits**: after the holding time (the measured best unless set), or early once Kalshi's mid has reached the books'
-  probability. These run every scan, with auto-trading on or off, and not with the kill switch on. Take profit /
-  stop loss still apply too. The Tuning page shows the latest measurement.
 
 ### Maker news pauses
 

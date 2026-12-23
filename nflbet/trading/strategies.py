@@ -14,15 +14,6 @@ Research behind each one (see README -> Strategies):
                about -32% vs maker about -10% in BDW; maker +2.7% / taker -2.7% at 50c in Becker).
                Quote width scales with belief volatility in logit space, following Dalen,
                "Toward Black-Scholes for Prediction Markets" (2025).
-  book_gap     Ng, Peng, Tao & Zhou, "Price Discovery and Trading in Modern Prediction Markets":
-               the deeper venue leads and the lagging one catches up. For NFL the sportsbook consensus is
-               the deep market, so Kalshi prices that lag it are the trade.
-  lead_lag     Book-gap trading gated by this app's own measurement (leadlag.py): only while the sportsbooks have
-               been measured to lead Kalshi and buying the gap has paid, sell after the measured holding time.
-  flow         Ng et al.: net order imbalance from LARGE trades predicts subsequent returns.
-  matchup      Personnel matchup model (model/matchup.py): unit-vs-unit EPA ratings, the starting QB and injured
-               players' production predict how far the result lands from the sportsbook spread / total; contracts
-               are priced with the paper's line-conditional F shifted by that miss and held to settlement.
   lstm         The Trading_Strategies stacked-LSTM network trained on NFL team / player game sequences
                (model/lstm.py) predicts the miss against the spread and total; entered a set number of minutes
                before kickoff and held to settlement; an execute flag lets it only list trades.
@@ -31,8 +22,8 @@ Research behind each one (see README -> Strategies):
                moneyline / spread / total positions during the game with Monte-Carlo-chosen thresholds.
   inplay_gbt / inplay_rf / inplay_tree   The same in-game loop with gradient boosted trees, a random forest or
                one regression tree in place of the meta network (model/trees.py).
-  combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket,
-               calibrated-Kalshi and order-flow probabilities, plus a vote (how many independent signals
+  combo        Combines the signals above: weighted log-odds pooling of the model, sportsbook, Polymarket
+               and calibrated-Kalshi probabilities, plus a vote (how many independent signals
                each show an edge). Pooling log-odds is the standard way to combine probability forecasts;
                requiring agreement guards against one stale or broken input.
 Edge check (edgecheck.py), applied to every strategy that prices from the sportsbook line or a model shifting it:
@@ -55,8 +46,7 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from .. import db
-from ..model import tuning
-from . import calibration, edgecheck, leadlag, markets
+from . import calibration, edgecheck, markets
 
 # ------------------------------------------------------------------ parameter registry
 COMMON = {
@@ -79,7 +69,7 @@ def _c(**over):
 
 STRATEGIES = {
     "ev_model": {
-        "name": "Model EV (Dmochowski 2023)",
+        "name": "Expected Value",
         "cite": "Dmochowski (2023), PLoS ONE",
         "summary": "Prices every contract with the blended model distribution (paper's line-conditional F "
                    "shifted by the other signals) and takes the ask when expected profit after fees clears "
@@ -159,101 +149,6 @@ STRATEGIES = {
                                     help="within the news window; sharp moves are news the Kalshi book may not "
                                          "have absorbed yet. 0 = off"),
         },
-    },
-    "book_gap": {
-        "name": "Sportsbook leads Kalshi",
-        "cite": "Ng, Peng, Tao & Zhou (SSRN 5331995)",
-        "summary": "Uses only the sportsbook consensus (de-vigged moneyline, or the paper's F(m|s) at the "
-                   "consensus line for spreads and totals) as the leading price. Buys on Kalshi when Kalshi "
-                   "lags it by more than the gap. Requires fresh sportsbook data and enough Kalshi volume. "
-                   "The paper finds lead-lag is strongest when the leading market is liquid.",
-        "order": "take", "default_on": False,
-        "params": {
-            **_c(min_ev=0.02, min_edge=0.03),
-            "max_age_min": dict(d=60, lo=5, hi=1440, step=5, label="Sportsbook odds no older than (min)"),
-            "min_volume": dict(d=500, lo=0, hi=1e6, step=100, label="Min Kalshi contract volume"),
-            "lead_window_min": dict(d=0, lo=0, hi=1440, step=5, label="Lead-lag trigger window (min, 0 = off)",
-                                    help="only trade when the sportsbook probability moved within this window and "
-                                         "Kalshi has not caught up. Resolution is limited by how often odds refresh"),
-            "lead_min_move": dict(d=0.03, lo=0, hi=0.5, step=0.005, label="Lead-lag: min sportsbook move"),
-            "lead_catch": dict(d=0.5, lo=0, hi=1, step=0.05, label="Lead-lag: Kalshi moved less than this share of it"),
-        },
-    },
-    "lead_lag": {
-        "name": "Measured lead-lag",
-        "cite": "Measured on this app's own scan history; Ng, Peng, Tao & Zhou (SSRN 5331995)",
-        "summary": "Measures, from the app's own minute-by-minute Kalshi scans next to the sportsbook consensus, "
-                   "whether Kalshi follows the sportsbooks after their odds move, and what buying the gap would have "
-                   "made after fees at holding times of 5 to 120 minutes (game winners, spreads and totals "
-                   "separately, before kickoff, last 4 days). Right after a sportsbook update it buys the Kalshi side "
-                   "that is cheaper than the books by at least the minimum edge after fees, then sells after the "
-                   "most profitable holding time measured, or as soon as Kalshi has caught up. It trades a kind only "
-                   "while the measurement says the sportsbooks lead and the gap has paid.",
-        "order": "take", "default_on": False,
-        "params": {
-            **_c(min_ev=0.02, min_edge=0.03),
-            "require_lead": dict(d=1, lo=0, hi=1, step=1, label="Only while measured: sportsbooks lead (1 = yes)",
-                                 help="0 = trade the gap whatever the measurement says (to test it in paper)"),
-            "max_age_min": dict(d=30, lo=1, hi=720, step=1, label="Sportsbook update no older than (min)"),
-            "min_move": dict(d=0.01, lo=0.001, hi=0.2, step=0.001, label="Book move that counts as an update (prob)"),
-            "min_trades": dict(d=10, lo=1, hi=1000, step=1, label="Test trades needed for a holding time"),
-            "refresh_min": dict(d=60, lo=10, hi=1440, step=5, label="Re-measure every (min)"),
-            "hold_min": dict(d=0, lo=0, hi=1440, step=5, label="Hold for (min, 0 = measured best)"),
-            "default_hold_min": dict(d=30, lo=1, hi=1440, step=5, label="Hold when nothing is measured yet (min)"),
-            "exit_on_catch_up": dict(d=1, lo=0, hi=1, step=1, label="Sell early once Kalshi caught up (1 = yes)"),
-            "min_volume": dict(d=0, lo=0, hi=1e6, step=100, label="Min Kalshi contract volume"),
-        },
-    },
-    "flow": {
-        "name": "Large-trade order flow",
-        "cite": "Ng, Peng, Tao & Zhou (SSRN 5331995)",
-        "summary": "Reads recent Kalshi trades. When large prints (at least N contracts) are lopsidedly buying "
-                   "one side, it follows them. The paper finds big-trade order imbalance predicts subsequent "
-                   "returns. Assumes the price keeps drifting by the given amount. By default it also needs "
-                   "the EV model not to disagree.",
-        "order": "take", "default_on": False,
-        "params": {
-            **_c(min_ev=0.01, min_edge=0.01),
-            "lookback_min": dict(d=30, lo=5, hi=720, step=5, label="Look back (min)"),
-            "big_size": dict(d=250, lo=1, hi=1e5, step=10, label="Large trade = at least (contracts)"),
-            "min_imbalance": dict(d=0.6, lo=0.1, hi=1, step=0.05, label="Min imbalance |buy-sell|/total"),
-            "min_big_volume": dict(d=1000, lo=0, hi=1e6, step=100, label="Min large-trade volume"),
-            "drift": dict(d=0.03, lo=0, hi=0.2, step=0.005, label="Expected follow-through ($)",
-                          help="p = mid + drift x imbalance"),
-            "max_markets": dict(d=25, lo=1, hi=200, step=1, label="Markets checked per scan (by volume)"),
-            "model_agree": dict(d=1, lo=0, hi=1, step=1, label="Require model not to disagree (1 = yes)"),
-        },
-    },
-}
-
-STRATEGIES["matchup"] = {
-    "name": "Personnel matchup (hold to settlement)",
-    "cite": "nflverse play-by-play EPA via nflreadpy; Dmochowski (2023) line-conditional distribution",
-    "summary": "Rates every unit from games already played (pass and rush offence vs the opponent's pass and rush "
-               "defence in EPA per play, sack rates, turnovers, pace), the starting QB's own form against the QBs "
-               "behind the team's recent numbers, and the production of players ruled out (ESPN and insider "
-               "reports). A ridge regression, fit season by season on earlier seasons only, predicts how far the "
-               "result lands from the sportsbook spread and total. Contracts are priced with the paper's "
-               "line-conditional distribution at the sportsbook line shifted by that miss; it buys only the side "
-               "the matchup favours, and only when the predicted miss is at least the minimum gap. Positions are "
-               "held to settlement (no take-profit / stop-loss unless you set one on the position). "
-               "Backtest (Dec 2026): out of sample 2014-2026 (3,502 games) the predicted miss had no relation to "
-               "the real one (correlation -0.02 spreads, -0.01 totals; ATS 47-53% at every threshold vs 52.4% "
-               "break-even), and the stats-only margin is a worse forecast than the closing line (MAE 10.3 vs 9.9). "
-               "At Kalshi prices held to settlement (2025-26, this rule exactly: |miss| >= 1 pt, the edge created by "
-               "the matchup alone) it returned -8.3% per $1 on 600 contracts in 95 games 2 h before kickoff and "
-               "-15.3% 24 h before (wide intervals, neither positive). The market already prices this information: "
-               "off by default.",
-    "order": "take", "default_on": False,
-    "params": {
-        **_c(min_ev=0.03, min_edge=0.03),
-        "min_spread_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted spread miss (points)",
-                               help="game-winner and spread contracts: |predicted result - sportsbook line|"),
-        "min_total_gap": dict(d=1.0, lo=0, hi=10, step=0.25, label="Min predicted total miss (points)"),
-        "book_max_age_min": dict(d=180, lo=5, hi=1440, step=5, label="Sportsbook line no older than (min)",
-                                 help="the line the miss is measured from"),
-        "hold_to_settle": dict(d=1, lo=0, hi=1, step=1, label="Hold to settlement (1 = yes)",
-                               help="1 = the global take-profit / stop-loss is ignored for these positions"),
     },
 }
 
@@ -352,10 +247,10 @@ INPLAY_IDS = ("inplay", "inplay_gbt", "inplay_rf", "inplay_tree")
 
 STRATEGIES["combo"] = {
     "name": "Combined signals",
-    "cite": "Model + Ng et al. (books, flow) + Polymarket + calibrated Kalshi",
+    "cite": "Model + sportsbooks + Polymarket + calibrated Kalshi",
     "summary": "Combines the other strategies' signals for each contract into one probability by weighted "
                "log-odds pooling: model, sportsbook consensus, Polymarket, the calibrated Kalshi mid (an anchor "
-               "that pulls toward the market) and, optionally, large-trade order flow. A weight of 0 drops a "
+               "that pulls toward the market). A weight of 0 drops a "
                "signal. It trades only when enough signals are present and enough of them independently say "
                "the side is underpriced after fees, with no more than the allowed number saying it is "
                "overpriced. The Kalshi and Polymarket prices do not vote: they are nearly the same price, and a mid is "
@@ -368,8 +263,6 @@ STRATEGIES["combo"] = {
         "w_poly": dict(d=0.5, lo=0, hi=5, step=0.1, label="Weight: Polymarket"),
         "w_market": dict(d=1.0, lo=0, hi=5, step=0.1, label="Weight: calibrated Kalshi mid (anchor)",
                          help="uses the calibration study / longshot settings; higher = stay closer to the market"),
-        "w_flow": dict(d=0.0, lo=0, hi=5, step=0.1, label="Weight: large-trade order flow",
-                       help="uses the order-flow strategy's settings; > 0 fetches recent trades (slower scans)"),
         "book_max_age_min": dict(d=60, lo=5, hi=1440, step=5, label="Sportsbook / Polymarket prices no older than (min)"),
         "min_signals": dict(d=2, lo=1, hi=5, step=1, label="Min signals present (anchor included)"),
         "min_agree": dict(d=2, lo=0, hi=4, step=1, label="Min voting signals showing an edge",
@@ -380,9 +273,8 @@ STRATEGIES["combo"] = {
 }
 
 # strategies whose probability comes from the sportsbook line or a model that shifts it: count only the proven part of
-# their disagreement with Kalshi. Not lead_lag (sells within the hour, has its own test), longshot or flow (they start
-# from Kalshi's price), nor the in-game models.
-EDGE_CHECKED = ("ev_model", "maker", "book_gap", "matchup", "lstm", "combo")
+# their disagreement with Kalshi. Not longshot (it starts from Kalshi's price), nor the in-game models.
+EDGE_CHECKED = ("ev_model", "maker", "lstm", "combo")
 for _sid in EDGE_CHECKED:
     STRATEGIES[_sid]["params"]["edge_check"] = dict(
         d=1, lo=0, hi=1, step=1, label="Edge check: count only the proven part of an edge (1 = yes)",
@@ -472,8 +364,7 @@ def view():
         items = [{"key": k, **p, "value": st[sid][k], "changed": st[sid][k] != p["d"]}
                  for k, p in spec["params"].items()]
         out.append({"id": sid, **{k: spec[k] for k in ("name", "cite", "summary", "order")},
-                    "enabled": st[sid]["enabled"], "items": items,
-                    "status": leadlag.status(st[sid], tuning.get()["kalshi_fee_rate"]) if sid == "lead_lag" else None})
+                    "enabled": st[sid]["enabled"], "items": items, "status": None})
     return out
 
 
@@ -493,17 +384,16 @@ def mid(c):
     return None
 
 
-SIGNALS = ("model", "books", "poly", "market", "flow")
+SIGNALS = ("model", "books", "poly", "market")
 # market prices pooled as anchors but given no vote. Polymarket's NFL prices sit within about half a cent of Kalshi's
 # (550+ games, 2025-26), so like the Kalshi mid it is below the ask nearly always and would veto almost every trade.
 ANCHORS = ("market", "poly")
-SIGNAL_NAMES = {"model": "EV model", "books": "Sportsbooks", "poly": "Polymarket", "market": "Kalshi (calibrated)",
-                "flow": "Order flow"}
+SIGNAL_NAMES = {"model": "EV model", "books": "Sportsbooks", "poly": "Polymarket", "market": "Kalshi (calibrated)"}
 
 
 def signals(c, env):
     """Every available independent estimate of P(YES) for a contract, cached per scan.
-    books needs the sportsbook odds to be fresh; flow only appears once trades were read this scan."""
+    books needs the sportsbook odds to be fresh."""
     cache = env.setdefault("_signals", {})
     if c["ticker"] in cache:
         return cache[c["ticker"]]
@@ -522,9 +412,6 @@ def signals(c, env):
         p_cal, _ = calibrated(c, env, env.get("_longshot_cfg") or settings()["longshot"])
         if p_cal is not None:
             out["market"] = p_cal
-    f = env.get("flow", {}).get(c["ticker"])
-    if f:
-        out["flow"] = f["p"]
     cache[c["ticker"]] = out
     return out
 
@@ -735,94 +622,6 @@ def run_maker(cfg, env):
     return out
 
 
-def run_book_gap(cfg, env):
-    out = []
-    now = datetime.now(timezone.utc)
-    for c in env["contracts"].values():
-        mk = env["market"].get(c["game_id"])
-        if not mk or not mk.get("fetched_at") or c["volume"] < cfg["min_volume"]:
-            continue
-        age = now - datetime.fromisoformat(mk["fetched_at"])
-        if age > timedelta(minutes=cfg["max_age_min"]):
-            continue
-        g = env["games"][c["game_id"]]
-        if c["kind"] == "game" and mk.get("home_prob"):
-            p = mk["home_prob"] if c["team"] == g["home"] else 1 - mk["home_prob"]
-        else:
-            p = markets.yes_probability(c, g["home"], mk["F"], mk["Ft"]) if mk.get("F") else None
-        if p is None:
-            continue
-        why = f"sportsbook consensus {p:.3f} ({int(age.total_seconds() // 60)} min old)"
-        if cfg["lead_window_min"]:
-            # lead-lag (Ng et al.): the books moved within the window and Kalshi has not followed
-            hist = [x for x in env.get("hist", {}).get(c["ticker"], [])
-                    if x[1] is not None and x[2] is not None and now - x[0] <= timedelta(minutes=cfg["lead_window_min"])]
-            m = mid(c)
-            if not hist or m is None:
-                continue
-            d_book, d_kal = p - hist[0][1], m - hist[0][2]
-            if abs(d_book) < cfg["lead_min_move"] or d_kal * d_book > cfg["lead_catch"] * d_book * d_book:
-                continue
-            why += f"; books moved {d_book * 100:+.1f}c, Kalshi {d_kal * 100:+.1f}c"
-            for o in take_sides("book_gap", cfg, env, c, p, why):
-                if (o["side"] == "YES") == (d_book > 0):    # only in the direction of the move
-                    out.append(o)
-            continue
-        out += take_sides("book_gap", cfg, env, c, p, why)
-    return out
-
-
-def flow_signal(c, cfg, env, since):
-    """Large-trade imbalance for one contract over the look-back, cached per scan in env["flow"].
-    -> {"imb", "yes", "no", "p"} or None (no data / not enough large volume)."""
-    cache = env.setdefault("flow", {})
-    if c["ticker"] in cache:
-        return cache[c["ticker"]]
-    m = mid(c)
-    res = None
-    if m is not None:
-        try:
-            trades = markets.fetch_trades(c["ticker"], since)
-        except Exception:  # noqa: BLE001 - one market failing should not stop the scan
-            trades = None
-        if trades is not None:
-            buy_yes = sum(t["count"] for t in trades if t["count"] >= cfg["big_size"] and t["taker_side"] == "yes")
-            buy_no = sum(t["count"] for t in trades if t["count"] >= cfg["big_size"] and t["taker_side"] == "no")
-            tot = buy_yes + buy_no
-            if tot >= max(cfg["min_big_volume"], 1e-9):
-                imb = (buy_yes - buy_no) / tot
-                res = {"imb": imb, "yes": buy_yes, "no": buy_no, "p": min(max(m + cfg["drift"] * imb, 0.01), 0.99)}
-    cache[c["ticker"]] = res
-    env.get("_signals", {}).pop(c["ticker"], None)   # refresh the signal snapshot to include flow
-    return res
-
-
-def _flow_scan(cfg, env):
-    since = int((datetime.now(timezone.utc) - timedelta(minutes=cfg["lookback_min"])).timestamp())
-    ranked = sorted(env["contracts"].values(), key=lambda c: -(c["volume"] or 0))[:int(cfg["max_markets"])]
-    return [(c, flow_signal(c, cfg, env, since)) for c in ranked]
-
-
-def run_flow(cfg, env):
-    out = []
-    for c, f in _flow_scan(cfg, env):
-        if not f or abs(f["imb"]) < cfg["min_imbalance"]:
-            continue
-        imb = f["imb"]
-        why = f"large trades {f['yes']:.0f} YES / {f['no']:.0f} NO in {cfg['lookback_min']:.0f} min (imbalance {imb:+.2f})"
-        want = "YES" if imb > 0 else "NO"
-        mp = env["model_p"].get(c["ticker"])
-        for o in take_sides("flow", cfg, env, c, f["p"], why):
-            if o["side"] != want:
-                continue
-            if cfg["model_agree"] and mp is not None:
-                mp_side = mp if want == "YES" else 1 - mp
-                if mp_side < o["price"]:          # model says this side is overpriced at the ask
-                    continue
-            out.append(o)
-    return out
-
-
 def pool(sig, weights):
     """Weighted log-odds pooling. -> (p, used {name: (p, w)}) or (None, {})."""
     used = {k: (v, weights[k]) for k, v in sig.items() if weights.get(k, 0) > 0}
@@ -837,8 +636,6 @@ def run_combo(cfg, env):
     weights = {k: cfg["w_" + k] for k in SIGNALS}
     env["_book_max_age_min"] = cfg["book_max_age_min"]
     env.pop("_signals", None)   # book freshness may differ from the default used by other strategies
-    if weights["flow"] > 0:
-        _flow_scan(settings()["flow"], env)
     for c in env["contracts"].values():
         sig = signals(c, env)
         p, used = pool(sig, weights)
@@ -857,43 +654,8 @@ def run_combo(cfg, env):
     return out
 
 
-def run_matchup(cfg, env):
-    """Price each contract at the sportsbook line shifted by the matchup model's predicted miss; buy only the side
-    the shift favours (the edge must come from the matchup, not from Kalshi lagging the books)."""
-    out = []
-    est = env.get("matchup") or {}
-    for c in env["contracts"].values():
-        gid = c["game_id"]
-        mu, mk = est.get(gid), env["market"].get(gid) or {}
-        if not mu or mk.get("F") is None or not mk.get("fetched_at"):
-            continue
-        if datetime.now(timezone.utc) - datetime.fromisoformat(mk["fetched_at"]) > timedelta(minutes=cfg["book_max_age_min"]):
-            continue
-        total = c["kind"] == "total"
-        d = mu["d_total"] if total else mu["d_margin"]
-        if abs(d) < (cfg["min_total_gap"] if total else cfg["min_spread_gap"]) or (total and mk.get("Ft") is None):
-            continue
-        g = env["games"][gid]
-        sm, tm, s, tau = mk["sm"], mk["tm"], mk["s"], mk["tau"]
-        p = markets.yes_probability(c, g["home"], lambda x: sm.cdf(x, s, mu["d_margin"]),
-                                    (lambda x: tm.cdf(x, tau, mu["d_total"])) if tau is not None else None)
-        p0 = markets.yes_probability(c, g["home"], mk["F"], mk.get("Ft"))
-        if p is None or p0 is None or abs(p - p0) < 1e-6:
-            continue
-        why = (f"matchup: total {d:+.1f} pts vs {tau:g} ({mu['why_total']})" if total else
-               f"matchup: {g['home']} margin {d:+.1f} pts vs line {s:+g} ({mu['why_spread']})")
-        favoured = "YES" if p > p0 else "NO"
-        for o in take_sides("matchup", cfg, env, c, p, why):
-            p0_side = p0 if o["side"] == "YES" else 1 - p0
-            cost = o["p"] - o["edge"]                       # all-in cost per contract
-            # the matchup must create the edge: at the sportsbook line alone this side would not clear min edge
-            if o["side"] == favoured and p0_side - cost < cfg["min_edge"]:
-                out.append(o)
-    return out
-
-
 def run_lstm(cfg, env):
-    """LSTM game model: same pricing as matchup (paper's F at the sportsbook line shifted by the predicted miss);
+    """LSTM game model: prices with the paper's F at the sportsbook line shifted by the predicted miss);
     every candidate carries the entry window and the execute flag, which the engine's check() enforces."""
     out = []
     est = env.get("lstm") or {}
@@ -934,34 +696,22 @@ def hold_to_settle(sid):
     """Strategies whose positions skip the global take-profit / stop-loss."""
     if sid in INPLAY_IDS:     # the in-game loops close and reverse their own positions
         return True
-    return sid in ("matchup", "lstm") and bool(settings()[sid].get("hold_to_settle", 1))
+    return sid == "lstm" and bool(settings()[sid].get("hold_to_settle", 1))
 
 
-def run_lead_lag(cfg, env):
-    r = leadlag.refresh(cfg, env["fee_take"])        # re-measures in the background when due
-    out = []
-    for c in env["contracts"].values():
-        if c.get("book_p") is None or (c["volume"] or 0) < cfg["min_volume"]:
-            continue
-        ok, v = leadlag.tradable(c["kind"], cfg, r)
-        if not ok:
-            continue
-        age = leadlag.book_age_min(c, env)
-        if age is None or age > cfg["max_age_min"]:
-            continue
-        hold = leadlag.hold_minutes(cfg, c["kind"], r)
-        why = (f"books {c['book_p']:.3f}, updated {age:.0f} min ago; measured: {v['leader'] if v else 'not yet'}; "
-               f"hold {hold:g} min")
-        for o in take_sides("lead_lag", cfg, env, c, c["book_p"], why):
-            o["hold_min"] = hold
-            out.append(o)
-    return out
+RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker, "lstm": run_lstm,
+           "combo": run_combo}
+
+# removed strategies: their past orders and trades keep a readable name
+RETIRED = {"book_gap": "Sportsbook leads Kalshi (removed)", "lead_lag": "Measured lead-lag (removed)",
+           "flow": "Large-trade order flow (removed)", "matchup": "Personnel matchup (removed)"}
 
 
-RUNNERS = {"ev_model": run_ev_model, "longshot": run_longshot, "maker": run_maker,
-           "book_gap": run_book_gap, "lead_lag": run_lead_lag, "flow": run_flow, "matchup": run_matchup,
-           "lstm": run_lstm,
-           "combo": run_combo}   # combo last: reuses flow reads
+def name(sid):
+    """Display name of a strategy id, removed ones included; '' for none."""
+    if not sid:
+        return ""
+    return STRATEGIES.get(sid, {}).get("name") or RETIRED.get(sid, sid)
 
 
 def generate(env, only_enabled=True):
