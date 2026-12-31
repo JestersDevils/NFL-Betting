@@ -137,6 +137,19 @@ EDGE_CHECK = ("1 = count only the part of a disagreement with Kalshi that has sh
               "trade them. Set it to 0 to take the strategy's own probability at face value (try that in paper). The "
               "measured shares are in the Edge check table on the Tuning page and update with the calibration study.")
 
+EXITS = {
+    "tp_pct": ("Close this strategy's positions once the trade would return this much (0 = off).",
+               "Return on the whole trade: selling every contract at the bid, less the exit fee, against everything "
+               "paid including entry fees. Defaults: +20% for Expected Value, +25% for every other strategy. It "
+               "replaces the global take profit in Limits for this strategy's positions, also for strategies that "
+               "otherwise hold to settlement; a rule set on the position itself still wins. 0 = the global rule "
+               "(none for strategies held to settlement). The trigger must hold for the confirm count in Limits."),
+    "sl_pct": ("Close this strategy's positions once the trade would lose this much (0 = off).",
+               "Same measure as the take profit, entered as a positive number: 10 closes at a 10% loss. Default 10 "
+               "for every strategy. A thin book can make the bid fall below fair value for a moment, so the "
+               "trigger must hold for the confirm count in Limits before the position is sold at the market."),
+}
+
 STRATEGY = {
     "longshot": {
         "slope": ("How strongly to correct the price for favourite-longshot bias (1 = none).",
@@ -393,6 +406,8 @@ def tip(scope, key):
         return _tip(SETTINGS.get(key))
     if key == "edge_check":
         return _tip(EDGE_CHECK)
+    if key in EXITS:
+        return _tip(EXITS[key])
     return _tip(STRATEGY.get(scope, {}).get(key) or COMMON.get(key))
 
 
@@ -427,7 +442,7 @@ def sections():
                 "items": [{"anchor": f"common-{k}", "label": strategies.COMMON[k]["label"], "default": None,
                            "tip": v[0], "detail": v[1]} for k, v in COMMON.items()]})
     for sid, spec in strategies.STRATEGIES.items():
-        own = {**STRATEGY.get(sid, {}), "edge_check": EDGE_CHECK}
+        own = {**STRATEGY.get(sid, {}), "edge_check": EDGE_CHECK, **EXITS}
         items = [{"anchor": anchor(sid, k), "label": p["label"], "default": p["d"],
                   "tip": own[k][0] if k in own else p.get("help", ""), "detail": own[k][1] if k in own else ""}
                  for k, p in spec["params"].items() if k not in COMMON]

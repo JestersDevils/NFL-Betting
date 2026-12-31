@@ -126,8 +126,10 @@ def _contracts_for_seasons(seasons):
 
 def collect_ticks(seasons=(2025, 2026), log_fn=print):
     """Download one-minute Kalshi candles from 15 min before kickoff to 5 h after for each game's three contracts."""
+    from .. import history
     from ..trading import calibration
     _schema()
+    history.restore(("inplay_contracts", "inplay_ticks"))     # anything archived is not downloaded again
     cons = _contracts_for_seasons(seasons)
     have = {r["ticker"] for r in db.query("SELECT DISTINCT ticker FROM inplay_ticks")}
     with db.connect() as cx:

@@ -6,9 +6,10 @@ const openExit = new Set();  // positions whose exit-rule editor is open
 // ---- take profit / stop loss -----------------------------------------------------------------
 function legText(leg, r) {
   const [t, v, src] = r;
-  if (src === "strategy") return `<span class="muted">${leg} off (held to settlement)</span>`;
+  if (src === "settle") return `<span class="muted">${leg} off (held to settlement)</span>`;
   if (t !== "pct") return `<span class="muted">${leg} off</span>`;
-  return `${leg} ${leg === "TP" ? "+" : "−"}${Number(v).toFixed(1).replace(/\.0$/, "")}%${src === "global" ? ' <span class="muted">(global)</span>' : ""}`;
+  const tag = src === "global" ? "global" : src === "strategy" ? "strategy" : "";
+  return `${leg} ${leg === "TP" ? "+" : "−"}${Number(v).toFixed(1).replace(/\.0$/, "")}%${tag ? ` <span class="muted">(${tag})</span>` : ""}`;
 }
 function exitText(x) {
   const e = x.exit;
@@ -18,15 +19,15 @@ function exitText(x) {
 }
 function exitEditor(x, key) {
   const e = x.exit, sel = (leg, r) => {
-    const t = r[2] === "global" ? "global" : r[0];
-    const opts = [["global", "Use global"], ["off", "Off"], ["pct", leg === "tp" ? "+% return" : "−% return"]];
+    const t = r[2] === "position" ? r[0] : "global";
+    const opts = [["global", "Use strategy / global"], ["off", "Off"], ["pct", leg === "tp" ? "+% return" : "−% return"]];
     return `<select data-leg="${leg}_type">${opts.map(([v, l]) => `<option value="${v}" ${v === t ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <input data-leg="${leg}_value" type="number" step="0.5" min="0" style="width:80px" value="${r[2] === "global" ? "" : (r[1] ?? "")}">`;
+      <input data-leg="${leg}_value" type="number" step="0.5" min="0" style="width:80px" value="${r[2] === "position" ? (r[1] ?? "") : ""}">`;
   };
   return `<tr class="entry-detail"><td colspan="13"><div class="small exit-edit" data-key="${esc(key)}" style="display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:4px 0 8px">
     <label>Take profit ${sel("tp", e.tp)}</label><label>Stop loss ${sel("sl", e.sl)}</label>
     <button class="small" data-exitsave="${esc(key)}">Save for this position</button>
-    <span class="muted">Trade return if closed now: ${e.pct != null ? `<b>${e.pct >= 0 ? "+" : "−"}${Math.abs(e.pct).toFixed(1)}%</b> (${money(e.basis)} paid incl. fees → ${money(e.proceeds)} selling all ${Number(x.count).toFixed(0)} at the ${cents(e.mark)} bid, after the exit fee)` : "no bid to sell into"}. Enter both levels as positive percentages; "Use global" follows the rule in Limits.</span>
+    <span class="muted">Trade return if closed now: ${e.pct != null ? `<b>${e.pct >= 0 ? "+" : "−"}${Math.abs(e.pct).toFixed(1)}%</b> (${money(e.basis)} paid incl. fees → ${money(e.proceeds)} selling all ${Number(x.count).toFixed(0)} at the ${cents(e.mark)} bid, after the exit fee)` : "no bid to sell into"}. Enter both levels as positive percentages; "Use strategy / global" follows the strategy's own take profit / stop loss (Tuning page), or the rule in Limits when the strategy's is 0.</span>
   </div></td></tr>`;
 }
 

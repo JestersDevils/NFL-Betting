@@ -8,6 +8,12 @@
     python manage.py lstm-holdout                   one-off 80/10/10 LSTM study (needs torch)
     python manage.py inplay-backtest [model ...]    in-game prices, network + trees, Monte Carlo policy search, 2026 backtest
                                                     (models: inplay inplay_gbt inplay_rf inplay_tree; default all)
+    python manage.py exit-test [pregame|ingame|orders]
+                                                    replay take-profit / stop-loss pairs on real Kalshi prices with a
+                                                    Monte Carlo bootstrap; results on the Exit test page
+    python manage.py history [export|compact|restore|summary]
+                                                    price / odds history archive in data/history (Parquet, DuckDB);
+                                                    default: export new rows, then show the summary
 """
 import sys
 
@@ -39,6 +45,29 @@ def main(argv):
         if inplay.current(inplay.STATE_W) is None:
             inplay.train_state(2025)
         inplay.run_backtest(models=[a for a in argv[2:] if a in inplay.MODELS] or None)
+    elif cmd == "exit-test":
+        from nflbet.trading import exitlab
+        res = exitlab.run({"entry": argv[2] if len(argv) > 2 and argv[2] in exitlab.ENTRIES else "pregame"})
+        b = res["best"]
+        for name, sc in res["scopes"].items():
+            hold = next(r for r in sc["pairs"] if (r["tp"], r["sl"]) == (0, 0))
+            top = sorted(sc["pairs"], key=lambda r: -r["roi"])[:5]
+            print(f"{name}: {sc['trades']} trades, {sc['games']} games; hold {hold['roi'] * 100:+.1f}%; best "
+                  + ", ".join(f"TP {r['tp']}/SL {r['sl']} {r['roi'] * 100:+.1f}%" for r in top))
+        print(f"picked on {exitlab.FIT}: TP {b['tp']} / SL {b['sl']}"
+              + (f"; on {exitlab.TEST} {b['test']['roi'] * 100:+.1f}% vs hold {b['test_hold']['roi'] * 100:+.1f}%" if b["test"] else ""))
+    elif cmd == "history":
+        from nflbet import history
+        what = argv[2] if len(argv) > 2 else "export"
+        if what == "export":
+            print(history.export_all())
+        elif what == "compact":
+            print(history.compact())
+        elif what == "restore":
+            print(history.restore())
+        for r in history.summary():
+            span = f"{r['months'][0]} to {r['months'][1]}" if r["months"] else "-"
+            print(f"  {r['table']:<18} {r['rows']:>10,} rows  {r['files']:>3} files  {r['mb']:7.2f} MB  {span}")
     elif cmd == "lstm-holdout":
         from nflbet.model import lstm
         lstm.holdout()

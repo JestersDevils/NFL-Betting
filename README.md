@@ -90,6 +90,8 @@ Two ways to run it on a Mac:
   - every order it placed, with the reason.
 
   The expected-value table moved here from the Live trading page.
+- **Exit test** (trading version): replays take-profit / stop-loss levels on real Kalshi prices with a Monte Carlo bootstrap, and sets each strategy's levels (see *Exit test* below).
+- **Trade export** (trading version): every order and closed trade with its final P/L, as CSV files.
 - **Help**: every setting explained: what it does, how it's used and what changing it does. Hovering any setting elsewhere shows a one-line tooltip, and its **?** opens the full entry here.
 - **Settings**: Odds API key and credits, Kalshi live and demo credentials (with a connection test), and the trading mode (Paper / Demo / Live) in the trading version.
 
@@ -108,6 +110,17 @@ Two ways to run it on a Mac:
 | nflverse | All results and closing lines since 1999. Used for the outcome distributions, Elo, rest days, starting QBs and backfill. |
 | nflverse via [nflreadpy](https://pypi.org/project/nflreadpy/) | Team stats per game since 1999 (plays, yards, passing / rushing EPA, turnovers), player stats per game since 2010 (passing EPA and CPOE, rushing, receiving, defence), official injury reports and rosters since 2010, and the current depth chart. Copied into the database every 6 hours (past seasons once). Used for the team-efficiency factor and the game page's team stats. Optional: without nflreadpy installed the Sources page says so and everything else works. (nfl-data-py, the older package, needs numpy < 2 and pandas < 2, which do not install on current Python.) |
 | Open-Meteo | Stadium-hour forecast (wind, precipitation, temperature) |
+
+### Price history archive (Parquet, DuckDB)
+
+Every price and odds row the app downloads or records is also kept in Parquet files under `data/history/<table>/month=YYYY-MM/` (`nflbet/history.py`, written and read with DuckDB and pyarrow), so nothing has to be downloaded twice:
+
+- **What:** the engine's own Kalshi quotes every scan, the one-minute in-game Kalshi candles and their results, the calibration study's Kalshi prices, every Odds API sportsbook price and consensus line, and the Kalshi and Polymarket snapshots and quotes. In December 2026 all of it was 3.6 MB, against 788 MB for the working database.
+- **When:** new rows are appended every hour (rows with a higher id or later time, or, for tables without one, rows that differ from the archive), and each month's files are merged into one once a day.
+- **Nothing is lost to pruning.** The database keeps only 4 days of the engine's quotes and the latest Polymarket quotes, so those exist in full only here. Quotes leave the database only once they are archived, and after 14 days at the latest if archiving stops working.
+- **No re-downloading.** At start, and before the in-game backtest or the calibration study downloads anything, archived rows the database lacks are copied back into it. A new install or a rebuilt database then starts with the whole history, and the downloaders fetch only what is new.
+- **Querying:** `history.connect()` gives a DuckDB connection with one view per table, for example `history.connect().sql("FROM kalshi_ticks WHERE ticker LIKE 'KXNFLGAME-26DEC%'")`. From the command line: `python manage.py history` (export, then a summary), `history compact`, `history restore`, `history summary`.
+- `data/` is not in git: copy `data/history` to a new machine to bring the history with you.
 
 ## Model: Dmochowski (2023)
 
@@ -239,7 +252,7 @@ Related tests from the same work, which led to no new strategy:
 
 `nflbet/model/lstm.py`, strategy `lstm` (on, execute flag off). The network is the stacked-LSTM regressor from the Trading_Strategies repo (`strategy_app/lstm_model.py`), trained the way `train_lstm.py` trains it: the oldest 80% of games train it, the next 10% pick the stopping point and the best of 3 seeds, and the newest 10% is only scored. Each time step holds one of the home team's and one of the away team's last 10 games: points, margin, covers and overs against the closing lines, offence and defence EPA per dropback and per carry, sacks, turnovers, pace, starting-QB changes and rest. The inputs for the game being priced are added too: the current line, the personnel matchup features (unit-vs-unit EPA, the starting QB, players ruled out), division game and dome. It predicts the winner, the home margin (expected spread) and the total, as a miss against the sportsbook line. The home page and each game page show these predictions.
 
-The strategy prices Kalshi contracts like the matchup strategy and lists its trades all the time. The auto-trader buys only inside the entry window (by default from 10 minutes before kickoff until 2 minutes before) and only when **Execute** is set to 1 on the Tuning page. Positions ride to settlement.
+The strategy prices Kalshi contracts with the paper's distribution shifted by its predicted miss and lists its trades all the time. The auto-trader buys only inside the entry window (by default from 10 minutes before kickoff until 2 minutes before) and only when **Execute** is set to 1 on the Tuning page. Positions ride to settlement unless the strategy's own take profit (+25%) or stop loss (−10%) fires first.
 
 **Daily retraining and insider reports.** Once a day (an hourly job checks), the app retrains the network on every game played so far and adds the newest finished week to the backtest. Every engine scan (every minute) re-runs the predictions with the current lines and the injury list, where the insiders' latest statuses (Bluesky / X) override ESPN's report. The network prices each game from ESPN's official report, which matches the official reports it was trained on. Each status the insiders report differently then moves the margin by the app's tuned injury values on the Tuning page (a starting QB out is 5 points by default; other positions are scaled and capped), as the main model does. The network couldn't be trusted with this itself: tested with a starting QB ruled out, it moved the margin the wrong way, because QB changes are too rare in its training data. The **LSTM model** page and each game page show how far the insider reports moved each prediction against ESPN's report alone.
 
@@ -286,7 +299,7 @@ In the data, closing totals run high in still air and low in wind and rain: game
 2. **The model that reviews the other strategies.** For each contract at each moment, it takes 14 inputs: the simulated chance, the live Kalshi mid and its 5-minute move, the bid/ask spread, the time left, the LSTM's and the personnel matchup's pregame calls, the sportsbook line's probability and the Kalshi price at kickoff. It outputs the chance the contract pays. The four strategies differ only in this model: an MLP, gradient boosted trees, a random forest or one regression tree. Each is trained on the 2025 season minute by minute at real Kalshi prices (one-minute candlesticks), with the last 20% of 2025 games choosing the epoch, the number of trees or the depth.
 3. **Policy.** Every 15 seconds (`INPLAY_SECONDS`) each strategy decides, per contract: open (buy YES or NO when the edge after fees clears a threshold), hold, close (sell when that beats holding) or reverse (close and buy the other side). Each model's thresholds come from its own Monte Carlo search. Random settings and six ways to run it (full, no reversing, hold to settlement, moneyline only, spread only, total only) are scored on bootstrap resamples of the 2025 games, and the setting with the best 10th-percentile profit per game wins. The search uses out-of-fold predictions: each 2025 game is scored by a copy of the model trained on the other four-fifths of the season, so the thresholds aren't tuned to a model that has already seen those games (the first version did that, and its 2025 profits didn't hold up in 2026). It is then backtested on the 2026 season, which none of the models saw.
 
-Orders go through the engine's normal path (stake, per-game and total limits, daily loss limit, kill switch) and need auto-trading on, the strategy on and Execute 1. While one strategy holds a contract, the others leave it alone. Positions skip the global take-profit / stop-loss because each loop manages its own exits.
+Orders go through the engine's normal path (stake, per-game and total limits, daily loss limit, kill switch) and need auto-trading on, the strategy on and Execute 1. While one strategy holds a contract, the others leave it alone. Each loop manages its own exits; the strategy's own take profit (+25%) and stop loss (−10%) also apply, while the global rule does not.
 
 Backtest (December 2026), trained and tuned on 2025 (284 games), tested on 2026 (194 games), one contract per position, after Kalshi fees:
 
@@ -323,7 +336,8 @@ The Kalshi mid and the Polymarket mid anchor the pooled number toward the market
 Open positions can close themselves when their **% return on the whole trade** reaches a level. Return is what selling every contract at the bid would bring in, after the exit fee, compared with everything paid for them, entry fees included. It's not a per-contract measure, and several fills in one contract count as one trade.
 
 - **Setting levels:** take profit +50 closes when $10 in would come out as $15. Stop loss 30 closes at −30%, when $10 would come out as $7.
-- **Where to set them:** the global rule is under **Limits → Automatic exits**. **exits** in the Open positions table overrides either leg for a single position, or switches it off.
+- **Each strategy has its own levels** (Tuning page → *Take profit at +* and *Stop loss at −*): **Expected Value closes at +20%, every other strategy at +25%, and all of them stop out at −10%.** These replace the global rule for that strategy's positions, including strategies that otherwise ride to settlement (LSTM, the in-game models). Set a level to 0 to fall back to the global rule, or to no exit for those held to settlement.
+- **Where to set them:** strategy levels on the Tuning page; the global rule, which manual trades and positions with no known strategy use, under **Limits → Automatic exits**. **exits** in the Open positions table overrides either leg for a single position, or switches it off.
 
 How exits work:
 - The engine checks every cycle, whether or not auto-trading is on, and closes the whole position once the rule has held for the confirmation number of scans.
@@ -332,6 +346,25 @@ How exits work:
 - The kill switch stops exits too.
 - Exit orders appear in the order log as `take-profit` or `stop-loss`, with the trade's return, money in and money out.
 - A stop sells at the bid after the move, so on news it can fill well past its level.
+
+### Exit test: choosing take-profit and stop-loss levels
+
+The **Exit test** page (`nflbet/trading/exitlab.py`) replays trades minute by minute on stored Kalshi prices: the moneyline, main spread and main total of every game since September 2025, from 15 minutes before kickoff to the end of the game. It scores every pair on a grid of take profits (off, +5% to +100%) and stop losses (off, −5% to −50%) exactly as the engine runs exits: return on the whole trade after fees in and out, a level must hold for the confirm count, then the position sells at the bid, and no exit means held to settlement.
+
+- **Entries:** every contract on both sides shortly before kickoff, random minutes in the game, or the app's own filled orders. These are not a strategy's own picks, which have no price history to replay, so a result shows what a rule does to an ordinary entry at Kalshi's prices.
+- **Monte Carlo:** whole games are resampled with replacement (1,000 draws by default), giving the 10th, 50th and 90th percentile of each pair's return and how often it beat holding to settlement.
+- **No look-ahead in the pick:** the best pair is chosen on 2025 (by the 10th percentile, the average, or the chance of beating holding) and reported on 2026, which the choice never saw.
+- Adjustable: entry time, bet types, side, price band, buying at the ask or resting at the bid, contracts per trade, confirm count, sell delay, number of draws and seed. Each strategy's take profit and stop loss can be saved from the page, or set to the best pair with one click. Also `python manage.py exit-test [pregame|ingame|orders]`.
+
+First results (December 2026, 2,852 entries 15 minutes before kickoff, buying at the ask):
+
+| Rule | Return | Stop-loss exits |
+|---|---|---|
+| Hold to settlement | −4.4% | – |
+| +20% / −10% | −11.0% | 91% of trades |
+| +25% / −10% | −10.9% | 92% |
+
+Buying at the ask and selling at the bid after the taker fee is already about −9% on a 50¢ contract with a 1¢ spread, so a −10% stop mostly fires on the round-trip cost rather than on a real move. On random in-game entries the picture was the same (−6.7% holding, −14.6% with +20% / −10%). No pair beat holding on these entries; a strategy with a real edge may differ, which is what the "own orders" option is for once there are enough of them.
 
 ### Position P&L
 

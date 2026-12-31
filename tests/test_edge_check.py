@@ -132,7 +132,8 @@ class ExpiryTest(Base):
 
     def test_after_the_app_would_have_cancelled(self):
         self.game(600)
-        left = self.e._expires("ev_model", "g1", 60) - NOW.timestamp()
+        now = datetime.now(timezone.utc).timestamp()             # not NOW: the suite may reach this test minutes later
+        left = self.e._expires("ev_model", "g1", 60) - now
         self.assertGreater(left, 60)
         self.assertLess(left, 60 + self.e.EXPIRY_GRACE_SEC + 5)
 

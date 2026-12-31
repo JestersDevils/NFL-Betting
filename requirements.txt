@@ -9,4 +9,5 @@ websockets>=13  # real-time Kalshi prices (nflbet/trading/feed.py)
 nflreadpy>=0.1.5  # nflverse team / player stats, injuries, rosters (optional: the app runs without it)
 pandas>=2.2
 numpy>=1.26
-duckdb>=1.1  # Sports lead-lag snapshots (data/sports/sports.duckdb)
+duckdb>=1.1  # Sports lead-lag snapshots (data/sports/sports.duckdb); price history archive (data/history)
+pyarrow>=15  # Arrow tables for the price history archive (nflbet/history.py)

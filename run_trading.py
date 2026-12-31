@@ -41,6 +41,12 @@ def start_scheduler():
                   max_instances=1, coalesce=True)
     sched.add_job(refresh.pull_weather_live, "interval", minutes=Config.WEATHER_LIVE_MINUTES, id="weather_live",
                   max_instances=1, coalesce=True)
+    from nflbet import history
+    sched.add_job(history.export_all, "interval", minutes=60, id="history", max_instances=1, coalesce=True,
+                  next_run_time=datetime.now() + timedelta(minutes=2))   # price history -> data/history (Parquet)
+    sched.add_job(history.compact, "interval", hours=24, id="history_compact", max_instances=1, coalesce=True,
+                  next_run_time=datetime.now() + timedelta(minutes=30))
+    sched.add_job(history.restore, id="history_restore", next_run_time=datetime.now())   # once: refill a new database
     from nflbet.trading.feed import FEED      # live Kalshi prices every KALSHI_FEED_SECONDS
     FEED.start(Config.KALSHI_FEED_SECONDS)
     sched.start()

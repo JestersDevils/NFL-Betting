@@ -140,6 +140,9 @@ def collect(max_events=None):
     if not _lock.acquire(blocking=False):
         return 0
     try:
+        from .. import history
+        _status(state="running", msg="reading the price archive")
+        history.restore(("calib_obs", "calib_events"))      # anything archived is not downloaded again
         _status(state="running", msg="listing settled markets")
         idx = _kickoffs()
         done = {r["event"] for r in db.query("SELECT event FROM calib_events")}

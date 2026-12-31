@@ -235,3 +235,82 @@ def export_csv(kind):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",       # BOM: Excel opens it as UTF-8
                     headers={"Content-Disposition": f'attachment; filename="nflbet-{mode}-{kind}-{stamp}.csv"'})
+
+
+# ------------------------------------------------------------------ exit lab (take profit / stop loss testing)
+@bp.route("/trading/exits")
+def exits_page():
+    from . import exitlab, strategies
+    from .. import db
+    res = db.get_meta(exitlab.META)
+    scope = request.args.get("scope") or str(exitlab.FIT)
+    metric = request.args.get("metric") if request.args.get("metric") in ("roi", "p10", "p50", "p90", "beat") else "roi"
+    if res and scope not in res["scopes"]:
+        scope = next(iter(res["scopes"]))
+    st = strategies.settings()
+    strat = [{"id": k, "name": v["name"], "tp": st[k].get("tp_pct"), "sl": st[k].get("sl_pct"),
+              "min_price": st[k].get("min_price"), "max_price": st[k].get("max_price"),
+              "kinds": [x for x in strategies.KIND_LABELS if strategies.kind_on(st[k], x)]}
+             for k, v in strategies.STRATEGIES.items()]
+    return render_template("exits.html", res=res, scope=scope, metric=metric, status=exitlab.status(),
+                           cfg={**exitlab.DEFAULTS, **((res or {}).get("cfg") or {})}, picks=exitlab.PICKS,
+                           strat=strat, grid=_exit_grid(res, scope, metric) if res else None)
+
+
+def _exit_grid(res, scope, metric):
+    """Rows of cells for the heatmap: value, difference from holding, shade (-1..1), tooltip."""
+    sc = res["scopes"][scope]
+    by = {(r["tp"], r["sl"]): r for r in sc["pairs"]}
+    hold = by[(0, 0)]
+    diffs = [r["roi"] - hold["roi"] for r in sc["pairs"]]
+    span = max(abs(d) for d in diffs) or 1
+    best = res.get("best") or {}
+    rows = []
+    for tp in res["tp_grid"]:
+        cells = []
+        for sl in res["sl_grid"]:
+            r = by[(tp, sl)]
+            v = r[metric]
+            d = r["roi"] - hold["roi"]
+            tip = (f"take profit {'+%g%%' % tp if tp else 'off'}, stop loss {'-%g%%' % sl if sl else 'off'}: "
+                   f"return {r['roi'] * 100:+.1f}% (Monte Carlo 10th-90th {r['p10'] * 100:+.1f}% to {r['p90'] * 100:+.1f}%), "
+                   f"{d * 100:+.1f} pts vs holding; {r['tp_n']} take-profits, {r['sl_n']} stop-losses, "
+                   f"held {r['held_min']:.0f} min on average"
+                   + (f"; beat holding in {r['beat'] * 100:.0f}% of draws" if r["beat"] is not None else ""))
+            cells.append({"tp": tp, "sl": sl, "v": v, "d": d, "shade": d / span, "tip": tip,
+                          "hold": (tp, sl) == (0, 0), "best": (tp, sl) == (best.get("tp"), best.get("sl"))})
+        rows.append({"tp": tp, "cells": cells})
+    return {"rows": rows, "hold": hold, "trades": sc["trades"], "games": sc["games"]}
+
+
+@bp.post("/trading/exits/run")
+def exits_run():
+    from . import exitlab
+    cfg = exitlab.parse(request.form)
+    if exitlab.start_background(cfg):
+        flash("Exit test started: it takes a few seconds. This page refreshes when it is done.")
+    else:
+        flash("An exit test is already running.")
+    return redirect(url_for("trading.exits_page"))
+
+
+@bp.post("/trading/exits/apply")
+def exits_apply():
+    from . import strategies
+    sid = request.form.get("sid")
+    try:
+        cur = strategies.set_params(sid, tp_pct=request.form.get("tp", ""), sl_pct=request.form.get("sl", ""))
+    except (ValueError, TypeError) as e:
+        flash(f"Not applied: {e}")
+        return redirect(url_for("trading.exits_page"))
+    name = strategies.STRATEGIES[sid]["name"]
+    flash(f"{name}: take profit {'+%g%%' % cur['tp_pct'] if cur['tp_pct'] else 'off'}, "
+          f"stop loss {'-%g%%' % cur['sl_pct'] if cur['sl_pct'] else 'off'}.")
+    return redirect(url_for("trading.exits_page", scope=request.form.get("scope"), metric=request.form.get("metric")))
+
+
+@bp.route("/api/trading/exits/status")
+def exits_status():
+    from . import exitlab
+    from .. import db
+    return jsonify(exitlab.status())

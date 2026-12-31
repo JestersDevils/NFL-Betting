@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}Exit test · NFL Lines Lab{% endblock %}
+{% block content %}
+<style>
+  .lab-form { display:flex; flex-wrap:wrap; gap:12px 18px; align-items:end; }
+  .lab-form label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--text-secondary); }
+  .lab-form input[type=number] { width:90px; }
+  .lab-form .kinds { display:flex; gap:10px; align-items:center; color:var(--text-primary); font-size:13px; }
+  .heat td, .heat th { text-align:center; padding:6px 4px; min-width:58px; }
+  .heat th.row { text-align:right; }
+  .heat td { font-variant-numeric: tabular-nums; cursor:default; }
+  .heat td.hold { outline:2px dashed var(--text-secondary); outline-offset:-3px; }
+  .heat td.best { outline:2px solid var(--accent); outline-offset:-3px; font-weight:700; }
+  .key { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--text-secondary); margin:6px 0 2px; align-items:center; }
+  .key span.sw { display:inline-block; width:14px; height:14px; border-radius:3px; vertical-align:-2px; margin-right:4px; }
+  .pills { display:flex; gap:6px; flex-wrap:wrap; }
+  .pills a { padding:4px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; text-decoration:none; }
+  .pills a.active { border-color:var(--accent); box-shadow: inset 0 -2px 0 var(--accent); font-weight:600; }
+  .apply td { vertical-align:middle; }
+  .apply input { width:70px; }
+</style>
+<h1>Exit test: take profit and stop loss</h1>
+<p class="muted">Replays trades minute by minute on real Kalshi NFL prices (moneyline, main spread and main total of
+  every game since September 2025, from 15 minutes before kickoff to the final whistle) and scores every take-profit /
+  stop-loss pair the way the engine runs them: return on the whole trade after fees in and out, a level must hold for
+  the confirm count, the position then sells at the bid, and no exit means held to settlement. The Monte Carlo
+  resamples whole games to show how much each result could vary. Levels are picked on 2025 and checked on 2026.</p>
+<p class="muted small">The entries are not a strategy's own picks (those have no price history to replay): every
+  contract on both sides, or the app's own filled orders. So a result shows what an exit rule does to an ordinary entry
+  at Kalshi's prices. A strategy with a real edge could do better or worse.</p>
+
+<div class="card">
+  <form class="lab-form" method="post" action="{{ url_for('trading.exits_run') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Entries
+      <select name="entry">
+        <option value="pregame" {{ 'selected' if cfg.entry == 'pregame' }}>Before kickoff: every contract</option>
+        <option value="ingame" {{ 'selected' if cfg.entry == 'ingame' }}>In game: random minutes</option>
+        <option value="orders" {{ 'selected' if cfg.entry == 'orders' }}>The app's own filled orders</option>
+      </select></label>
+    <label>Enter (min before kickoff)<input type="number" name="entry_min" min="1" max="15" value="{{ cfg.entry_min }}"></label>
+    <label>In-game entries per contract<input type="number" name="draws" min="1" max="20" value="{{ cfg.draws }}"></label>
+    <label>Orders from<select name="mode">{% for m in ('paper', 'demo', 'live') %}<option {{ 'selected' if cfg.mode == m }}>{{ m }}</option>{% endfor %}</select></label>
+    <label>Side<select name="side">{% for v, l in (('both', 'YES and NO'), ('YES', 'YES only'), ('NO', 'NO only')) %}<option value="{{ v }}" {{ 'selected' if cfg.side == v }}>{{ l }}</option>{% endfor %}</select></label>
+    <label>Bet types<span class="kinds">
+      {% for k, l in (('game', 'Moneyline'), ('spread', 'Spread'), ('total', 'Over / under')) %}
+      <span><input type="checkbox" name="kinds" value="{{ k }}" {{ 'checked' if k in cfg.kinds }}> {{ l }}</span>{% endfor %}</span></label>
+    <label>Min entry price ($)<input type="number" name="min_price" step="0.01" min="0.01" max="0.99" value="{{ cfg.min_price }}"></label>
+    <label>Max entry price ($)<input type="number" name="max_price" step="0.01" min="0.01" max="0.99" value="{{ cfg.max_price }}"></label>
+    <label>Buy at<select name="taker"><option value="1" {{ 'selected' if cfg.taker }}>the ask (taker fee)</option><option value="0" {{ 'selected' if not cfg.taker }}>the bid (maker fee, assumed filled)</option></select></label>
+    <label>Contracts per trade<input type="number" name="count" min="1" max="1000" value="{{ cfg.count }}"></label>
+    <label>Confirm (minutes in a row)<input type="number" name="confirm" min="1" max="10" value="{{ cfg.confirm }}"></label>
+    <label>Sell delay (minutes)<input type="number" name="delay" min="0" max="10" value="{{ cfg.delay }}"></label>
+    <label>Monte Carlo draws<input type="number" name="boot" min="100" max="5000" step="100" value="{{ cfg.boot }}"></label>
+    <label>Pick the best by<select name="pick">{% for k, l in picks.items() %}<option value="{{ k }}" {{ 'selected' if cfg.pick == k }}>{{ l }}</option>{% endfor %}</select></label>
+    <label>Random seed<input type="number" name="seed" min="0" value="{{ cfg.seed }}"></label>
+    <button {{ 'disabled' if status.state == 'running' }}>Run exit test</button>
+  </form>
+  <p class="small muted" style="margin:10px 0 0">
+    {% if status.state == 'running' %}<span class="badge warn">running</span> {{ status.msg }}
+    {% elif status.state == 'error' %}<span class="badge bad">error</span> {{ status.msg }}
+    {% elif res %}Last run {{ res.ts[:16]|replace('T', ' ') }} UTC: {{ res.scopes['all'].trades }} trades in {{ res.scopes['all'].games }} games;
+      fees {{ '%g'|format(res.fee_take * 100) }}% taker, {{ '%g'|format(res.fee_make * 100) }}% maker (× price × (1 − price)).
+    {% else %}No test run yet.{% endif %}</p>
+</div>
+
+{% if res and grid %}
+{% set b = res.best %}
+{% if b %}
+<div class="card">
+  <h2 style="margin-top:0">Best pair on {{ '2025' if '2025' in res.scopes else 'all seasons' }} by {{ picks[b.pick]|lower }}:
+    take profit {{ '+%g%%'|format(b.tp) if b.tp else 'off' }}, stop loss {{ '−%g%%'|format(b.sl) if b.sl else 'off' }}</h2>
+  <div class="scroll"><table>
+    <tr><th></th><th class="num">Return</th><th class="num">Monte Carlo 10th–90th</th><th class="num">Holding to settlement</th></tr>
+    <tr><td>Picked on (2025)</td><td class="num">{{ '%+.1f%%'|format(b.fit.roi * 100) }}</td>
+      <td class="num">{{ '%+.1f%% to %+.1f%%'|format(b.fit.p10 * 100, b.fit.p90 * 100) }}</td>
+      <td class="num">{{ '%+.1f%%'|format(b.fit_hold.roi * 100) }}</td></tr>
+    {% if b.test %}<tr><td>Checked on (2026, unseen)</td><td class="num">{{ '%+.1f%%'|format(b.test.roi * 100) }}</td>
+      <td class="num">{{ '%+.1f%% to %+.1f%%'|format(b.test.p10 * 100, b.test.p90 * 100) }}</td>
+      <td class="num">{{ '%+.1f%%'|format(b.test_hold.roi * 100) }}</td></tr>{% endif %}
+  </table></div>
+  {% if (b.tp, b.sl) == (0, 0) %}<p class="small">No exit level beat holding to settlement on these entries.</p>{% endif %}
+</div>
+{% endif %}
+
+<h2>Every pair</h2>
+<div class="pills" style="margin-bottom:6px">
+  {% for s in res.scopes %}<a href="{{ url_for('trading.exits_page', scope=s, metric=metric) }}" class="{{ 'active' if s == scope }}">{{ {'all': 'All seasons', '2025': '2025 (pick)', '2026': '2026 (check)'}.get(s, s) }}</a>{% endfor %}
+  <span style="width:12px"></span>
+  {% for m, l in (('roi', 'Return'), ('p10', 'Monte Carlo 10th pct'), ('p50', 'Median'), ('p90', '90th pct'), ('beat', 'Beat holding')) %}
+  <a href="{{ url_for('trading.exits_page', scope=scope, metric=m) }}" class="{{ 'active' if m == metric }}">{{ l }}</a>{% endfor %}
+</div>
+<div class="key">
+  <span><span class="sw" style="background:color-mix(in srgb, var(--good) 45%, transparent)"></span>better than holding</span>
+  <span><span class="sw" style="background:color-mix(in srgb, var(--bad) 45%, transparent)"></span>worse than holding</span>
+  <span><span class="sw" style="outline:2px dashed var(--text-secondary); outline-offset:-2px"></span>hold to settlement ({{ '%+.1f%%'|format(grid.hold.roi * 100) }})</span>
+  <span><span class="sw" style="outline:2px solid var(--accent); outline-offset:-2px"></span>best pair</span>
+  <span>{{ grid.trades }} trades, {{ grid.games }} games. Hover a cell for details.</span>
+</div>
+<div class="scroll"><table class="heat">
+  <tr><th class="row">Take profit ↓ / stop loss →</th>{% for sl in res.sl_grid %}<th>{{ '−%g%%'|format(sl) if sl else 'off' }}</th>{% endfor %}</tr>
+  {% for row in grid.rows %}
+  <tr><th class="row">{{ '+%g%%'|format(row.tp) if row.tp else 'off' }}</th>
+    {% for c in row.cells %}
+    {% set a = (c.shade|abs * 55)|round(0) %}
+    <td class="{{ 'hold' if c.hold }} {{ 'best' if c.best }}" title="{{ c.tip }}"
+        style="background:color-mix(in srgb, var({{ '--good' if c.d > 0 else '--bad' }}) {{ a }}%, transparent)">
+      {% if metric == 'beat' %}{{ '%.0f%%'|format(c.v * 100) if c.v is not none else '–' }}{% else %}{{ '%+.1f'|format(c.v * 100) }}{% endif %}</td>
+    {% endfor %}</tr>
+  {% endfor %}
+</table></div>
+<p class="small muted">Values are % return on money in{% if metric == 'beat' %}, except "Beat holding": the share of Monte Carlo draws in which the pair returned more than holding to settlement{% endif %}. Shading is the difference from holding to settlement.</p>
+{% endif %}
+
+<h2>Strategy levels</h2>
+<p class="muted small">What each strategy uses now (also on the Tuning page). 0 = off: the strategy then follows the
+  global rule in Limits, or holds to settlement if it is a hold-to-settlement strategy. To test a strategy's own price
+  band and bet types, set them in the form above before running.</p>
+<div class="scroll"><table class="apply">
+  <tr><th>Strategy</th><th>Price band</th><th>Bet types</th><th>Take profit (+%)</th><th>Stop loss (−%)</th><th></th></tr>
+  {% for s in strat %}
+  <tr>
+    <td>{{ s.name }}</td>
+    <td class="small">{% if s.min_price is not none %}{{ '%.0f–%.0f¢'|format(s.min_price * 100, s.max_price * 100) }}{% else %}–{% endif %}</td>
+    <td class="small">{{ s.kinds|join(', ') }}</td>
+    <td><input form="apply-{{ s.id }}" type="number" name="tp" step="0.5" min="0" max="1000" value="{{ '%g'|format(s.tp) }}"></td>
+    <td><input form="apply-{{ s.id }}" type="number" name="sl" step="0.5" min="0" max="100" value="{{ '%g'|format(s.sl) }}"></td>
+    <td><form id="apply-{{ s.id }}" method="post" action="{{ url_for('trading.exits_apply') }}" style="display:flex; gap:6px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="sid" value="{{ s.id }}">
+      <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="metric" value="{{ metric }}">
+      <button class="small">Save</button>
+      {% if res and res.best %}<button type="button" class="small secondary" data-tp="{{ res.best.tp }}" data-sl="{{ res.best.sl }}"
+        onclick="const f = this.form; f.elements.tp.value = this.dataset.tp; f.elements.sl.value = this.dataset.sl; f.requestSubmit()">Use best ({{ '+%g'|format(res.best.tp) if res.best.tp else 'off' }} / {{ '−%g'|format(res.best.sl) if res.best.sl else 'off' }})</button>{% endif %}
+    </form></td>
+  </tr>
+  {% endfor %}
+</table></div>
+
+{% if status.state == 'running' %}
+<script>
+  (function poll() {
+    fetch("{{ url_for('trading.exits_status') }}").then(r => r.json()).then(s => {
+      if (s.state === "running") setTimeout(poll, 1500); else location.reload();
+    }).catch(() => setTimeout(poll, 3000));
+  })();
+</script>
+{% endif %}
+{% endblock %}

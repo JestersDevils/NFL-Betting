@@ -293,6 +293,19 @@ for _spec in STRATEGIES.values():
                                                        help="Off: this strategy opens no new positions of this type"))
 
 
+# every strategy closes its own positions at a % return on the whole trade (fees in and out included):
+# Expected Value at +20%, every other strategy at +25%, all of them at -10%. 0 = off (then the global rule applies,
+# or none for strategies held to settlement). A rule set on the position itself still wins.
+TP_DEFAULT = {"ev_model": 20.0}
+for _sid, _spec in STRATEGIES.items():
+    _spec["params"].setdefault("tp_pct", dict(
+        d=TP_DEFAULT.get(_sid, 25.0), lo=0, hi=1000, step=0.5, label="Take profit at + this % return (0 = off)",
+        help="closes the position once selling it at the bid would return this much on everything paid, fees included"))
+    _spec["params"].setdefault("sl_pct", dict(
+        d=10.0, lo=0, hi=100, step=0.5, label="Stop loss at - this % return (0 = off)",
+        help="closes the position once selling it at the bid would lose this much of everything paid, fees included"))
+
+
 def kind_on(cfg, kind):
     return bool(cfg.get(f"kind_{kind}", 1)) if kind in KIND_LABELS else True
 
@@ -324,6 +337,22 @@ def save(sid, form):
     if "max_price" in cur and "min_price" in cur:
         cur["max_price"] = max(cur["max_price"], cur["min_price"])
     cur["enabled"] = bool(form.get("enabled"))
+    saved[sid] = cur
+    db.set_meta("strategy_settings", saved)
+    return cur
+
+
+def set_params(sid, **vals):
+    """Change some of a strategy's numeric settings (clamped to their ranges), keeping the rest and its on/off state."""
+    if sid not in STRATEGIES:
+        raise ValueError("unknown strategy")
+    spec = STRATEGIES[sid]["params"]
+    cur = settings()[sid]
+    for k, v in vals.items():
+        if k not in spec:
+            raise ValueError(f"unknown setting {k}")
+        cur[k] = min(max(float(v), spec[k]["lo"]), spec[k]["hi"])
+    saved = db.get_meta("strategy_settings") or {}
     saved[sid] = cur
     db.set_meta("strategy_settings", saved)
     return cur

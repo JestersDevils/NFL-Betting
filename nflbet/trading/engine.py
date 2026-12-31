@@ -307,8 +307,17 @@ class Engine:
                 for t, c in contracts.items() if c["yes_bid"] and c["yes_ask"]]
         with db.connect() as cx:
             cx.executemany("INSERT INTO kalshi_ticks(ts, ticker, bid, ask, book_p, poly_p) VALUES(?,?,?,?,?,?)", rows)
-            cx.execute("DELETE FROM kalshi_ticks WHERE ts < ?",
-                       ((datetime.now(timezone.utc) - timedelta(days=4)).isoformat(),))
+            cx.execute("DELETE FROM kalshi_ticks WHERE ts < ?", (Engine._tick_cutoff(),))
+
+    @staticmethod
+    def _tick_cutoff():
+        """Scans older than 4 days leave the database, but only once the history archive (data/history) has them;
+        if archiving stops working they are kept up to 14 days."""
+        from .. import history
+        now = datetime.now(timezone.utc)
+        keep, floor = (now - timedelta(days=4)).isoformat(), (now - timedelta(days=14)).isoformat()
+        mark = history.mark("kalshi_ticks")
+        return max(min(keep, mark), floor) if mark else floor
 
     @staticmethod
     def _match(c, games):
@@ -1235,26 +1244,30 @@ class Engine:
         return v
 
     def exit_rule(self, s, pos, rules=None):
-        """Effective rule for a position -> {tp: (type, value, source), sl: (...)}; source global / position."""
+        """Effective rule for a position -> {tp: (type, value, source), sl: (...)}.
+        Per leg: the position's own rule, else its strategy's take profit / stop loss (tp_pct / sl_pct, 0 = off),
+        else none for strategies held to settlement (source "settle"), else the global rule."""
         if rules is None:
             r = db.query_one("SELECT * FROM exit_rules WHERE mode=? AND ticker=? AND side=?",
                              (s["mode"], pos["ticker"], pos["side"]))
         else:
             r = rules.get((pos["ticker"], pos["side"]))
-        if not r:   # strategies that ride to settlement ignore the global rule (a per-position rule still applies)
-            sid, _ = self._opened(s, pos)
-            if sid and strategies.hold_to_settle(sid):
-                return {"tp": ("off", None, "strategy"), "sl": ("off", None, "strategy")}
+        sid = pos.get("strategy") or self._opened(s, pos)[0]
+        cfg = strategies.settings().get(sid) if sid else None
         out = {}
         for leg in ("tp", "sl"):
             t = (r or {}).get(f"{leg}_type") or "global"
             if t not in EXIT_TYPES_POS:     # retired per-contract types (cents / price)
                 t = "global"
-            if t == "global":
+            if t != "global":
+                out[leg] = (t, r[f"{leg}_value"], "position")
+            elif cfg and (cfg.get(f"{leg}_pct") or 0) > 0:
+                out[leg] = ("pct", float(cfg[f"{leg}_pct"]), "strategy")
+            elif sid and strategies.hold_to_settle(sid):
+                out[leg] = ("off", None, "settle")
+            else:
                 g = s[f"{leg}_type"] if s[f"{leg}_type"] in EXIT_TYPES else "off"
                 out[leg] = (g, s[f"{leg}_value"], "global")
-            else:
-                out[leg] = (t, r[f"{leg}_value"], "position")
         return out
 
     def exit_status(self, s, pos, rule):
