@@ -145,9 +145,10 @@ EXITS = {
                "otherwise hold to settlement; a rule set on the position itself still wins. 0 = the global rule "
                "(none for strategies held to settlement). The trigger must hold for the confirm count in Limits."),
     "sl_pct": ("Close this strategy's positions once the trade would lose this much (0 = off).",
-               "Same measure as the take profit, entered as a positive number: 10 closes at a 10% loss. Default 10 "
-               "for every strategy. A thin book can make the bid fall below fair value for a moment, so the "
-               "trigger must hold for the confirm count in Limits before the position is sold at the market."),
+               "Same measure as the take profit, entered as a positive number: 10 closes at a 10% loss. Default 0 (off): "
+               "on the Exit test every stop level lost more than holding to settlement, a -10% stop most of all, since "
+               "buying at the ask and selling at the bid is already about -9% after fees. A thin book can make the bid fall below "
+               "fair value for a moment, so a stop must hold for the confirm count in Limits before the position is sold at the market."),
 }
 
 STRATEGY = {

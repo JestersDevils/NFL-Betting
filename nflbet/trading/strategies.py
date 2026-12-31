@@ -294,7 +294,8 @@ for _spec in STRATEGIES.values():
 
 
 # every strategy closes its own positions at a % return on the whole trade (fees in and out included):
-# Expected Value at +20%, every other strategy at +25%, all of them at -10%. 0 = off (then the global rule applies,
+# Expected Value at +20%, every other strategy at +25%; no stop loss by default (the exit test found every stop lost
+# more than holding to settlement). 0 = off (then the global rule applies,
 # or none for strategies held to settlement). A rule set on the position itself still wins.
 TP_DEFAULT = {"ev_model": 20.0}
 for _sid, _spec in STRATEGIES.items():
@@ -302,7 +303,7 @@ for _sid, _spec in STRATEGIES.items():
         d=TP_DEFAULT.get(_sid, 25.0), lo=0, hi=1000, step=0.5, label="Take profit at + this % return (0 = off)",
         help="closes the position once selling it at the bid would return this much on everything paid, fees included"))
     _spec["params"].setdefault("sl_pct", dict(
-        d=10.0, lo=0, hi=100, step=0.5, label="Stop loss at - this % return (0 = off)",
+        d=0.0, lo=0, hi=100, step=0.5, label="Stop loss at - this % return (0 = off)",
         help="closes the position once selling it at the bid would lose this much of everything paid, fees included"))
 
 

@@ -1,5 +1,5 @@
-"""Per-strategy take profit / stop loss: Expected Value closes at +20% return, every other strategy at +25%, all
-at -10%; a rule set on the position wins, and 0 falls back to the global rule (or none when held to settlement).
+"""Per-strategy take profit / stop loss: Expected Value closes at +20% return, every other strategy at +25%, no stop
+loss by default (a strategy can set one); a rule set on the position wins, and 0 falls back to the global rule (or none when held to settlement).
 
     .venv\\Scripts\\python -m unittest discover tests
 """
@@ -40,12 +40,21 @@ class StrategyExitTest(unittest.TestCase):
 
     def test_defaults(self):
         st = strategies.settings()
-        self.assertEqual((st["ev_model"]["tp_pct"], st["ev_model"]["sl_pct"]), (20.0, 10.0))
+        self.assertEqual((st["ev_model"]["tp_pct"], st["ev_model"]["sl_pct"]), (20.0, 0.0))
         for sid in strategies.STRATEGIES:
             if sid != "ev_model":
-                self.assertEqual((st[sid]["tp_pct"], st[sid]["sl_pct"]), (25.0, 10.0), sid)
+                self.assertEqual((st[sid]["tp_pct"], st[sid]["sl_pct"]), (25.0, 0.0), sid)
+
+    def test_no_stop_by_default(self):
+        r = self.e.exit_rule(self.s, pos("ev_model", 0.5))
+        self.assertEqual(r["sl"], ("off", self.s["sl_value"], "global"))   # falls back to the global stop: off here
+        r = self.e.exit_rule(self.s, pos("lstm", 0.5))
+        self.assertEqual(r["sl"][2], "settle")                             # held to settlement
+        self.assertFalse(self.e.exit_status(self.s, pos("combo", 0.10), self.e.exit_rule(self.s, pos("combo", 0.10)))["sl_hit"])
 
     def test_rule_sources(self):
+        for sid in strategies.STRATEGIES:
+            strategies.set_params(sid, sl_pct=10)
         r = self.e.exit_rule(self.s, pos("ev_model", 0.5))
         self.assertEqual((r["tp"], r["sl"]), (("pct", 20.0, "strategy"), ("pct", 10.0, "strategy")))
         r = self.e.exit_rule(self.s, pos("lstm", 0.5))          # held to settlement, still gets the strategy rule
@@ -62,6 +71,7 @@ class StrategyExitTest(unittest.TestCase):
         self.assertEqual(r["tp"], ("pct", 75.0, "global"))
 
     def test_position_rule_wins(self):
+        strategies.set_params("ev_model", sl_pct=10)
         db.execute("INSERT INTO exit_rules(mode, ticker, side, tp_type, tp_value, sl_type, sl_value) "
                    "VALUES(?,?,?,?,?,?,?)", (self.s["mode"], T, "YES", "pct", 40.0, "global", None))
         r = self.e.exit_rule(self.s, pos("ev_model", 0.5))
@@ -78,6 +88,7 @@ class StrategyExitTest(unittest.TestCase):
         self.assertTrue(st["tp_hit"])                            # +20% EV, not +25%
         self.assertFalse(hit("maker", 0.64)["tp_hit"])           # others need +25%
         self.assertTrue(hit("maker", 0.66)["tp_hit"])
+        strategies.set_params("combo", sl_pct=10)
         self.assertTrue(hit("combo", 0.44)["sl_hit"])            # -10%: 44c - fee < 45c
         self.assertFalse(hit("combo", 0.47)["sl_hit"])
 
